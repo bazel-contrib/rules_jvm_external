@@ -54,6 +54,12 @@ java_test(
     name = "MergeJarsTest",
     srcs = ["MergeJarsTest.java"],
     test_class = "com.github.bazelbuild.rules_jvm_external.jar.MergeJarsTest",
+    runtime_deps = [
+        artifact(
+            "com.google.code.gson:gson",
+            repository_name = "rules_jvm_external_deps",
+        ),
+    ],
     deps = [
         "//private/tools/java/com/github/bazelbuild/rules_jvm_external",
         "//private/tools/java/com/github/bazelbuild/rules_jvm_external/jar:MergeJars",
