@@ -72,6 +72,8 @@ public class GradleResolver implements Resolver {
   private final EventListener eventListener;
   private final Netrc netrc;
   private final int maxThreads;
+  // Per POM file: "group:artifact" -> declared classifiers ("" = none). Cleared per resolution.
+  private final Map<File, Map<String, Set<String>>> declaredClassifiersByPom = new HashMap<>();
 
   public GradleResolver(Netrc netrc, int maxThreads, EventListener eventListener) {
     this.netrc = netrc;
@@ -168,6 +170,7 @@ public class GradleResolver implements Resolver {
         requestedDeps.stream()
             .map(dep -> makeDepKey(dep.getGroup(), dep.getArtifact(), dep.getVersion()))
             .collect(Collectors.toSet());
+    declaredClassifiersByPom.clear();
 
     Set<Conflict> conflicts = new HashSet<>();
     Map<Coordinates, String> coordinateHashes = new HashMap<>();
@@ -376,9 +379,16 @@ public class GradleResolver implements Resolver {
     visited.add(parent);
     graph.addNode(parent);
 
+    Map<String, Set<String>> declaredClassifiers =
+        involvesClassifiers(parentInfo) ? declaredClassifiers(parentInfo) : Map.of();
+    addOwnClassifierEdges(graph, parent, parentInfo, declaredClassifiers, artifactsByNode);
+
     if (parentInfo.getChildren() != null) {
       for (GradleResolvedDependency childInfo : parentInfo.getChildren()) {
         for (GradleResolvedArtifact childArtifact : artifactsForGraph(childInfo)) {
+          if (isClassifierNotDeclared(declaredClassifiers, childInfo, childArtifact)) {
+            continue;
+          }
           GradleCoordinates childCoordinates =
               new GradleCoordinatesImpl(
                   childInfo.getGroup(),
@@ -445,6 +455,135 @@ public class GradleResolver implements Resolver {
         }
       }
     }
+  }
+
+  // Gradle merges every classified artifact of a module into one node, so a parent's edge to that
+  // module would otherwise carry classifiers requested anywhere in the build. Returns true when
+  // the parent's POM declares this module but not this classifier. Never filters when the POM does
+  // not mention the module (or declares its classifier as a ${property}), or when the POM declares
+  // it only without a classifier and the module has no unclassified jar (an aggregating module
+  // whose classified jars are the real artifacts).
+  private boolean isClassifierNotDeclared(
+      Map<String, Set<String>> declaredClassifiers,
+      GradleResolvedDependency child,
+      GradleResolvedArtifact artifact) {
+    if (!hasClassifier(artifact)) {
+      return false;
+    }
+    Set<String> declared = declaredClassifiers.get(child.getGroup() + ":" + child.getName());
+    if (declared == null || declared.contains(artifact.getClassifier())) {
+      return false;
+    }
+    boolean declaresAClassifier = declared.stream().anyMatch(c -> !c.isEmpty());
+    return declaresAClassifier || hasUnclassifiedBinary(child);
+  }
+
+  private boolean hasUnclassifiedBinary(GradleResolvedDependency dependency) {
+    return dependency.getArtifacts().stream()
+        .anyMatch(artifact -> !isPomArtifact(artifact) && !hasClassifier(artifact));
+  }
+
+  private static boolean hasClassifier(GradleResolvedArtifact artifact) {
+    return artifact.getClassifier() != null && !artifact.getClassifier().isEmpty();
+  }
+
+  // Cheap pre-check so POMs are only parsed when a classified artifact is involved.
+  private boolean involvesClassifiers(GradleResolvedDependency info) {
+    if (info.getArtifacts().stream().anyMatch(GradleResolver::hasClassifier)) {
+      return true;
+    }
+    return info.getChildren() != null
+        && info.getChildren().stream()
+            .anyMatch(
+                child -> child.getArtifacts().stream().anyMatch(GradleResolver::hasClassifier));
+  }
+
+  // A POM may depend on classified artifacts of its own module (for example per-platform native
+  // jars). Gradle folds those jars into the module's own node, so add the edges from the
+  // unclassified node here.
+  private void addOwnClassifierEdges(
+      MutableGraph<Coordinates> graph,
+      Coordinates parent,
+      GradleResolvedDependency parentInfo,
+      Map<String, Set<String>> declaredClassifiers,
+      Map<Coordinates, List<GradleResolvedArtifact>> artifactsByNode) {
+    if (parent.getClassifier() != null && !parent.getClassifier().isEmpty()) {
+      return;
+    }
+    Set<String> own = declaredClassifiers.get(parentInfo.getGroup() + ":" + parentInfo.getName());
+    if (own == null) {
+      return;
+    }
+    for (GradleResolvedArtifact artifact : artifactsForGraph(parentInfo)) {
+      String classifier = artifact.getClassifier();
+      if (!hasClassifier(artifact) || !own.contains(classifier)) {
+        continue;
+      }
+      String extension = "pom".equals(artifact.getExtension()) ? null : artifact.getExtension();
+      Coordinates classified =
+          new Coordinates(
+              parentInfo.getGroup(),
+              parentInfo.getName(),
+              extension,
+              classifier,
+              parentInfo.getVersion());
+      List<GradleResolvedArtifact> known =
+          artifactsByNode.computeIfAbsent(classified, k -> new ArrayList<>());
+      if (!known.contains(artifact)) {
+        known.add(artifact);
+      }
+      graph.addNode(classified);
+      graph.putEdge(parent, classified);
+    }
+  }
+
+  private Map<String, Set<String>> declaredClassifiers(GradleResolvedDependency info) {
+    File pom = info.getPomFile();
+    if (pom == null || !pom.exists()) {
+      return Map.of();
+    }
+    return declaredClassifiersByPom.computeIfAbsent(pom, this::readDeclaredClassifiers);
+  }
+
+  // Maven types such as test-jar select a classifier without declaring one.
+  private static final Map<String, String> CLASSIFIER_BY_TYPE =
+      Map.of(
+          "test-jar", "tests",
+          "ejb-client", "client",
+          "java-source", "sources",
+          "javadoc", "javadoc");
+
+  private static String declaredClassifier(org.apache.maven.model.Dependency dependency) {
+    if (dependency.getClassifier() != null && !dependency.getClassifier().isEmpty()) {
+      return dependency.getClassifier();
+    }
+    return CLASSIFIER_BY_TYPE.getOrDefault(dependency.getType(), "");
+  }
+
+  private Map<String, Set<String>> readDeclaredClassifiers(File pomFile) {
+    Map<String, Set<String>> declared = new HashMap<>();
+    Set<String> unknown = new HashSet<>();
+    try (FileInputStream fis = new FileInputStream(pomFile);
+        BufferedInputStream bis = new BufferedInputStream(fis)) {
+      Model model = new MavenXpp3Reader().read(ReaderFactory.newXmlReader(bis));
+      for (org.apache.maven.model.Dependency dependency : model.getDependencies()) {
+        String key = dependency.getGroupId() + ":" + dependency.getArtifactId();
+        String classifier = declaredClassifier(dependency);
+        if (classifier.contains("${")) {
+          unknown.add(key);
+        }
+        declared.computeIfAbsent(key, k -> new HashSet<>()).add(classifier);
+      }
+    } catch (IOException | XmlPullParserException e) {
+      eventListener.onEvent(
+          new LogEvent(
+              "gradle",
+              "readDeclaredClassifiers: could not read " + pomFile + ", keeping all classifiers",
+              e.toString()));
+      return Map.of();
+    }
+    declared.keySet().removeAll(unknown);
+    return declared;
   }
 
   private void collapseRelocations(
