@@ -605,6 +605,12 @@ public class GradleResolver implements Resolver {
         BufferedInputStream bis = new BufferedInputStream(fis)) {
       Model model = new MavenXpp3Reader().read(ReaderFactory.newXmlReader(bis));
       for (org.apache.maven.model.Dependency dependency : model.getDependencies()) {
+        // Gradle does not follow these, so they say nothing about the runtime graph.
+        if (dependency.isOptional()
+            || "test".equals(dependency.getScope())
+            || "provided".equals(dependency.getScope())) {
+          continue;
+        }
         String key =
             withProjectCoordinates(dependency.getGroupId(), model)
                 + ":"

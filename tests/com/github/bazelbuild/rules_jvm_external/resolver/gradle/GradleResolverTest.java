@@ -947,4 +947,24 @@ public class GradleResolverTest extends ResolverTestBase {
 
     assertEquals(Set.of(linux), graph.successors(ssl));
   }
+
+  @Test
+  public void ignoresTestScopedDeclarationsOfTheModulesOwnClassifier() {
+    Coordinates lib = new Coordinates("com.example:lib:1.0");
+    Coordinates tests = new Coordinates("com.example:lib:jar:tests:1.0");
+    Dependency dependency = new Dependency();
+    dependency.setGroupId("com.example");
+    dependency.setArtifactId("lib");
+    dependency.setVersion("1.0");
+    dependency.setClassifier("tests");
+    dependency.setScope("test");
+    Model libModel = createModel(lib);
+    libModel.addDependency(dependency);
+    Path repo = MavenRepo.create().add(libModel).addArtifactOnly(tests).getPath();
+
+    Graph<Coordinates> graph =
+        resolver.resolve(prepareRequestFor(repo.toUri(), lib, tests)).getResolution();
+
+    assertEquals(Set.of(), graph.successors(lib));
+  }
 }
