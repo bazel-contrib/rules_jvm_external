@@ -16,6 +16,7 @@ load("@bazel_skylib//rules:build_test.bzl", "build_test")
 load("@rules_java//java:java_import.bzl", "java_import")
 load("@rules_java//java:java_library.bzl", "java_library")
 load("//:defs.bzl", "artifact")
+load("//private/rules:jvm_import.bzl", "jvm_import")
 load(":jvm_import_test.bzl", "jvm_import_test_suite")
 
 platform(
@@ -51,6 +52,37 @@ java_library(
             "com.google.auth:google-auth-library-oauth2-http",
             repository_name = "rules_jvm_external_deps",
         ),
+    ],
+)
+
+java_library(
+    name = "jdeps_collision_imported",
+    srcs = ["jdeps_collision/Imported.java"],
+)
+
+java_library(
+    name = "jdeps_collision_dep",
+    srcs = ["jdeps_collision/Dep.java"],
+)
+
+# The `.jdeps` output of this import must not collide with the `libfoo.jdeps`
+# output of `:foo`.
+jvm_import(
+    name = "libfoo",
+    jar = ":libjdeps_collision_imported.jar",
+    deps = [":jdeps_collision_dep"],
+)
+
+java_library(
+    name = "foo",
+    srcs = ["jdeps_collision/Foo.java"],
+)
+
+build_test(
+    name = "test_jvm_import_jdeps_does_not_collide_with_java_library_outputs",
+    targets = [
+        ":foo",
+        ":libfoo",
     ],
 )
 

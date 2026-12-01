@@ -101,13 +101,23 @@ def _jvm_import_impl(ctx):
 
     # Bazel computes the reduced compile-time classpath of a Java target from
     # the `.jdeps` files of its direct dependencies (see
-    # `--experimental_java_classpath`). An imported jar may expose types from
-    # its dependencies in its API (e.g. the supertypes of its public classes),
-    # so list all of them. Otherwise, these jars are pruned from the classpath
-    # of dependents and compilation falls back to the full classpath.
+    # `--experimental_java_classpath`). Without one, javac falls back to the
+    # full classpath whenever the API of an imported jar exposes types from its
+    # dependencies, e.g. as supertypes of its public classes.
+    #
+    # List the transitive closure rather than the direct dependencies only, as
+    # these types often come from further down the dependency tree, e.g. the
+    # messages of `io.grpc:grpc-services` extend `GeneratedMessageV3` from
+    # `com.google.protobuf:protobuf-java`, a dependency of `io.grpc:grpc-protobuf`.
+    # The tradeoff is that a direct dependency on an imported jar keeps its
+    # whole closure on the reduced classpath, even the jars that are not needed
+    # to compile against it. Narrowing it down would require inspecting the
+    # class files of the jar and its dependencies.
     compile_jdeps = None
     if deps:
-        compile_jdeps = ctx.actions.declare_file(ctx.label.name + ".jdeps")
+        # Scoped to the rule to not collide with the `lib<name>.jdeps` output
+        # of a `java_library` in the same package.
+        compile_jdeps = ctx.actions.declare_file("_jvm_import/%s.jdeps" % ctx.label.name)
         jdeps_args = ctx.actions.args()
 
         # Imports with large dependency trees exceed the command line length
