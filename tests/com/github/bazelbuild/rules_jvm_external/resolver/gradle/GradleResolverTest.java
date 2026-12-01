@@ -876,4 +876,33 @@ public class GradleResolverTest extends ResolverTestBase {
 
     assertTrue(graph.successors(parent).contains(tests));
   }
+
+  @Test
+  public void parentKeepsClassifierEdgesWhenTheModuleSetsItsOwnClassifierWithAProperty() {
+    Coordinates ssl = new Coordinates("com.example:ssl:1.0");
+    Coordinates linux = new Coordinates("com.example:ssl:jar:linux:1.0");
+    Coordinates windows = new Coordinates("com.example:ssl:jar:windows:1.0");
+    Coordinates app = new Coordinates("com.example:app:1.0");
+    Dependency dependency = new Dependency();
+    dependency.setGroupId("com.example");
+    dependency.setArtifactId("ssl");
+    dependency.setVersion("1.0");
+    dependency.setClassifier("${platform}");
+    Model sslModel = createModel(ssl);
+    sslModel.addProperty("platform", "linux");
+    sslModel.addDependency(dependency);
+    Path repo =
+        MavenRepo.create()
+            .add(sslModel)
+            .addArtifactOnly(linux)
+            .addArtifactOnly(windows)
+            .add(app, ssl)
+            .getPath();
+
+    Graph<Coordinates> graph =
+        resolver.resolve(prepareRequestFor(repo.toUri(), app, linux, windows)).getResolution();
+
+    assertTrue(graph.successors(app).containsAll(Set.of(linux, windows)));
+    assertEquals(Set.of(), graph.successors(ssl));
+  }
 }

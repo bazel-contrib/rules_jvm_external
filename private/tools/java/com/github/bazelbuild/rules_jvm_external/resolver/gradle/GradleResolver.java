@@ -72,7 +72,8 @@ public class GradleResolver implements Resolver {
   private final EventListener eventListener;
   private final Netrc netrc;
   private final int maxThreads;
-  // Per POM file: "group:artifact" -> declared classifiers ("" = none). Cleared per resolution.
+  // Per POM file: "group:artifact" -> declared classifiers ("" = none, "${...}" = set by a
+  // property). Cleared per resolution.
   private final Map<File, Map<String, Set<String>>> declaredClassifiersByPom = new HashMap<>();
 
   public GradleResolver(Netrc netrc, int maxThreads, EventListener eventListener) {
@@ -460,9 +461,10 @@ public class GradleResolver implements Resolver {
   // Gradle merges every classified artifact of a module into one node, so a parent's edge to that
   // module would otherwise carry classifiers requested anywhere in the build. Returns true when
   // the parent's POM declares this module but not this classifier. Never filters when the POM does
-  // not mention the module (or declares its classifier as a ${property}), or when the POM declares
-  // it only without a classifier and the module has no unclassified jar (an aggregating module
-  // whose classified jars are the real artifacts).
+  // not mention the module, when the parent's POM or the module's own POM sets the module's
+  // classifier with a ${property}, or when the POM declares the module only without a classifier
+  // and the module has no unclassified jar (an aggregating module whose classified jars are the
+  // real artifacts).
   private boolean isClassifierNotDeclared(
       Map<String, Set<String>> declaredClassifiers,
       GradleResolvedDependency child,
@@ -470,12 +472,19 @@ public class GradleResolver implements Resolver {
     if (!hasClassifier(artifact)) {
       return false;
     }
-    Set<String> declared = declaredClassifiers.get(child.getGroup() + ":" + child.getName());
-    if (declared == null || declared.contains(artifact.getClassifier())) {
+    String key = child.getGroup() + ":" + child.getName();
+    Set<String> declared = declaredClassifiers.get(key);
+    if (declared == null
+        || declared.contains(artifact.getClassifier())
+        || hasUnknownClassifier(declared)) {
       return false;
     }
     boolean declaresAClassifier = declared.stream().anyMatch(c -> !c.isEmpty());
-    return declaresAClassifier || hasUnclassifiedBinary(child);
+    if (!declaresAClassifier && !hasUnclassifiedBinary(child)) {
+      return false;
+    }
+    Set<String> own = declaredClassifiers(child).get(key);
+    return own == null || !hasUnknownClassifier(own);
   }
 
   private boolean hasUnclassifiedBinary(GradleResolvedDependency dependency) {
@@ -560,19 +569,19 @@ public class GradleResolver implements Resolver {
     return CLASSIFIER_BY_TYPE.getOrDefault(dependency.getType(), "");
   }
 
+  // Properties are not interpolated, so a classifier set by a ${property} is unknown.
+  private static boolean hasUnknownClassifier(Set<String> declared) {
+    return declared.stream().anyMatch(classifier -> classifier.contains("${"));
+  }
+
   private Map<String, Set<String>> readDeclaredClassifiers(File pomFile) {
     Map<String, Set<String>> declared = new HashMap<>();
-    Set<String> unknown = new HashSet<>();
     try (FileInputStream fis = new FileInputStream(pomFile);
         BufferedInputStream bis = new BufferedInputStream(fis)) {
       Model model = new MavenXpp3Reader().read(ReaderFactory.newXmlReader(bis));
       for (org.apache.maven.model.Dependency dependency : model.getDependencies()) {
         String key = dependency.getGroupId() + ":" + dependency.getArtifactId();
-        String classifier = declaredClassifier(dependency);
-        if (classifier.contains("${")) {
-          unknown.add(key);
-        }
-        declared.computeIfAbsent(key, k -> new HashSet<>()).add(classifier);
+        declared.computeIfAbsent(key, k -> new HashSet<>()).add(declaredClassifier(dependency));
       }
     } catch (IOException | XmlPullParserException e) {
       eventListener.onEvent(
@@ -582,7 +591,6 @@ public class GradleResolver implements Resolver {
               e.toString()));
       return Map.of();
     }
-    declared.keySet().removeAll(unknown);
     return declared;
   }
 
