@@ -60,6 +60,7 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.stream.Collectors;
 import org.apache.maven.model.Model;
+import org.apache.maven.model.Parent;
 import org.apache.maven.model.Relocation;
 import org.apache.maven.model.io.xpp3.MavenXpp3Reader;
 import org.codehaus.plexus.util.ReaderFactory;
@@ -566,7 +567,31 @@ public class GradleResolver implements Resolver {
     if (dependency.getClassifier() != null && !dependency.getClassifier().isEmpty()) {
       return dependency.getClassifier();
     }
-    return CLASSIFIER_BY_TYPE.getOrDefault(dependency.getType(), "");
+    String type = dependency.getType();
+    if (type != null && type.contains("${")) {
+      // The type may resolve to one that implies a classifier, such as test-jar.
+      return type;
+    }
+    return CLASSIFIER_BY_TYPE.getOrDefault(type, "");
+  }
+
+  // Replaces ${project.groupId} and ${project.artifactId}, which a POM can use to name itself.
+  private static String withProjectCoordinates(String value, Model model) {
+    if (value == null || !value.contains("${")) {
+      return value;
+    }
+    Parent parent = model.getParent();
+    String groupId = model.getGroupId();
+    if (groupId == null && parent != null) {
+      groupId = parent.getGroupId();
+    }
+    if (groupId != null) {
+      value = value.replace("${project.groupId}", groupId);
+    }
+    if (model.getArtifactId() != null) {
+      value = value.replace("${project.artifactId}", model.getArtifactId());
+    }
+    return value;
   }
 
   // Properties are not interpolated, so a classifier set by a ${property} is unknown.
@@ -580,7 +605,10 @@ public class GradleResolver implements Resolver {
         BufferedInputStream bis = new BufferedInputStream(fis)) {
       Model model = new MavenXpp3Reader().read(ReaderFactory.newXmlReader(bis));
       for (org.apache.maven.model.Dependency dependency : model.getDependencies()) {
-        String key = dependency.getGroupId() + ":" + dependency.getArtifactId();
+        String key =
+            withProjectCoordinates(dependency.getGroupId(), model)
+                + ":"
+                + withProjectCoordinates(dependency.getArtifactId(), model);
         declared.computeIfAbsent(key, k -> new HashSet<>()).add(declaredClassifier(dependency));
       }
     } catch (IOException | XmlPullParserException e) {

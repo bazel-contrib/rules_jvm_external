@@ -905,4 +905,46 @@ public class GradleResolverTest extends ResolverTestBase {
     assertTrue(graph.successors(app).containsAll(Set.of(linux, windows)));
     assertEquals(Set.of(), graph.successors(ssl));
   }
+
+  @Test
+  public void keepsClassifierEdgesWhenThePomSetsTheTypeWithAProperty() {
+    Coordinates lib = new Coordinates("com.example:lib:1.0");
+    Coordinates tests = new Coordinates("com.example:lib:jar:tests:1.0");
+    Coordinates parent = new Coordinates("com.example:parent:1.0");
+    Dependency dependency = new Dependency();
+    dependency.setGroupId("com.example");
+    dependency.setArtifactId("lib");
+    dependency.setVersion("1.0");
+    dependency.setType("${lib.type}");
+    Model parentModel = createModel(parent);
+    parentModel.addProperty("lib.type", "test-jar");
+    parentModel.addDependency(dependency);
+    Path repo = MavenRepo.create().add(lib).addArtifactOnly(tests).add(parentModel).getPath();
+
+    Graph<Coordinates> graph =
+        resolver.resolve(prepareRequestFor(repo.toUri(), parent, lib, tests)).getResolution();
+
+    assertTrue(graph.successors(parent).contains(tests));
+  }
+
+  @Test
+  public void attachesOwnClassifierJarsWhenThePomNamesItselfWithProjectProperties() {
+    Coordinates ssl = new Coordinates("com.example:ssl:1.0");
+    Coordinates linux = new Coordinates("com.example:ssl:jar:linux:1.0");
+    Coordinates app = new Coordinates("com.example:app:1.0");
+    Dependency dependency = new Dependency();
+    dependency.setGroupId("${project.groupId}");
+    dependency.setArtifactId("${project.artifactId}");
+    dependency.setVersion("${project.version}");
+    dependency.setClassifier("linux");
+    Model sslModel = createModel(ssl);
+    sslModel.addDependency(dependency);
+    Path repo =
+        MavenRepo.create().add(sslModel).addArtifactOnly(linux).add(app, ssl).getPath();
+
+    Graph<Coordinates> graph =
+        resolver.resolve(prepareRequestFor(repo.toUri(), app, linux)).getResolution();
+
+    assertEquals(Set.of(linux), graph.successors(ssl));
+  }
 }
