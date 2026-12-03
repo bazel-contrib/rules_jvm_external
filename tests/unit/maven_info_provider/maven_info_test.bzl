@@ -20,6 +20,7 @@ def _maven_info_test_impl(ctx):
     asserts.equals(env, [
         # keep sorted
         "example:dep_leaf:1.0.0",
+        "example:export_dep_leaf:1.0.0",
         "example:exported_leaf:1.0.0",
         "example:leaf:1.0.0",
         "example:runtime_dep_and_dep_leaf:1.0.0",
@@ -71,7 +72,8 @@ def maven_info_tests(name):
 
     java_library(
         name = "is_export_has_deps",
-        deps = [":exported_leaf"],
+        deps = [":export_dep_leaf"],
+        exports = [":exported_leaf"],
         srcs = ["Foo.java"],
     )
 
@@ -94,6 +96,14 @@ def maven_info_tests(name):
         srcs = ["Foo.java"],
         tags = [
             "maven_coordinates=example:exported_leaf:1.0.0",
+        ],
+    )
+
+    java_library(
+        name = "export_dep_leaf",
+        srcs = ["Foo.java"],
+        tags = [
+            "maven_coordinates=example:export_dep_leaf:1.0.0",
         ],
     )
 
