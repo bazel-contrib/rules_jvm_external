@@ -88,6 +88,9 @@ public class MavenPublisher {
 
   private static final Logger LOG = Logger.getLogger(MavenPublisher.class.getName());
 
+  // An upload is a PUT of the same bytes to the same URL, so retrying it is safe.
+  private static final int HTTP_UPLOAD_ATTEMPTS = 3;
+
   private static final String[] SUPPORTED_SCHEMES = {
     "file:/", "http://", "https://", "gs://", "s3://", "artifactregistry://",
   };
@@ -530,6 +533,49 @@ public class MavenPublisher {
 
   private static Callable<Void> httpUpload(
       String targetUrl, Credentials credentials, Path toUpload) {
+    Callable<Void> uploadOnce = httpUploadOnce(targetUrl, credentials, toUpload);
+    // maven-metadata.xml is merged from what the repository had when the publish started. If a
+    // PUT succeeded but its response was lost, sending it again could overwrite a newer version
+    // that another publish added in the meantime.
+    int attempts = targetUrl.endsWith("/maven-metadata.xml") ? 1 : HTTP_UPLOAD_ATTEMPTS;
+    return () -> {
+      for (int attempt = 1; ; attempt++) {
+        try {
+          return uploadOnce.call();
+        } catch (IOException e) {
+          UploadException failure = e instanceof UploadException ? (UploadException) e : null;
+          if (attempt >= attempts || (failure != null && !failure.isRetryable())) {
+            throw e;
+          }
+          // Not the message, which can include the repository's response body.
+          String reason =
+              failure != null ? "status " + failure.status : e.getClass().getSimpleName();
+          LOG.warning(
+              String.format(
+                  "Upload to %s failed with %s (attempt %d of %d), retrying",
+                  targetUrl, reason, attempt, attempts));
+          Thread.sleep(1000L << (attempt - 1));
+        }
+      }
+    };
+  }
+
+  /** An upload the repository responded to with a non-2xx status. */
+  private static class UploadException extends IOException {
+    private final int status;
+
+    UploadException(String message, int status) {
+      super(message);
+      this.status = status;
+    }
+
+    boolean isRetryable() {
+      return status == 408 || status == 429 || status >= 500;
+    }
+  }
+
+  private static Callable<Void> httpUploadOnce(
+      String targetUrl, Credentials credentials, Path toUpload) {
     return () -> {
       LOG.info(String.format("Uploading to %s", targetUrl));
       URL url = new URL(targetUrl);
@@ -564,17 +610,17 @@ public class MavenPublisher {
         }
 
         if (code < 200 || code > 299) {
+          String message = String.format("Unable to upload %s (%s)", targetUrl, code);
+          // The body only adds detail, so failing to read it mustn't change how the status is
+          // handled.
           try (InputStream in = connection.getErrorStream()) {
-            String message;
             if (in != null) {
-              String body = new String(ByteStreams.toByteArray(in));
-              message = String.format("Unable to upload %s (%s) %s", targetUrl, code, body);
-            } else {
-              message = String.format("Unable to upload %s (%s)", targetUrl, code);
+              message += " " + new String(ByteStreams.toByteArray(in));
             }
-
-            throw new IOException(message);
+          } catch (IOException e) {
+            LOG.fine(String.format("Unable to read the response body from %s: %s", targetUrl, e));
           }
+          throw new UploadException(message, code);
         }
       }
       LOG.info(String.format("Upload to %s complete.", targetUrl));
