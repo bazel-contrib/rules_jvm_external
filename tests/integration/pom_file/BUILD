@@ -103,6 +103,27 @@ diff_test(
     file2 = "pom-example-with-exported-compile-only-dep.golden.xml",
 )
 
+# Has no coordinates, so the export below bundles it.
+java_library(
+    name = "internal-library",
+    srcs = ["InternalLibrary.java"],
+    exports = [artifact("com.google.guava:guava")],
+    deps = ["//tests/integration/maven_bom:one-dep"],
+)
+
+java_export(
+    name = "pom-example-with-exported-internal-library",
+    srcs = ["PomExample.java"],
+    maven_coordinates = "com.example:app:1.0.0",
+    exports = [":internal-library"],
+)
+
+diff_test(
+    name = "validate-pom-example-with-exported-internal-library",
+    file1 = ":pom-example-with-exported-internal-library-pom",
+    file2 = "pom-with-exported-internal-library.golden.xml",
+)
+
 ####
 # Exclusion Tests
 ####

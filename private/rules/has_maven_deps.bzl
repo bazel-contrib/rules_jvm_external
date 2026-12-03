@@ -201,7 +201,12 @@ def _has_maven_deps_impl(target, ctx):
     dep_infos = gathered.dep_infos
     label_to_javainfo = gathered.label_to_javainfo
     maven_deps = depset(transitive = [i.as_maven_dep for i in all_infos])
-    maven_export_deps = depset(transitive = [i.as_maven_dep for i in gathered.export_deps])
+
+    # Targets without coordinates are bundled, so only their exports are exported.
+    maven_export_deps = depset(transitive = [
+        i.as_maven_dep if i.coordinates else i.maven_export_deps
+        for i in gathered.export_deps
+    ])
 
     transitive_exports_from_exports = depset()
     if hasattr(ctx.rule.attr, "exports"):
