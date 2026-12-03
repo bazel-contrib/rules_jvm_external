@@ -205,6 +205,55 @@ java_export(
     runtime_deps = [":example-proto-library"],
 )
 
+proto_library(
+    name = "base_proto",
+    srcs = ["base.proto"],
+    tags = ["maven_coordinates=com.example:base-proto:0.0.1"],
+)
+
+proto_library(
+    name = "uses_base_proto",
+    srcs = ["uses_base.proto"],
+    deps = [":base_proto"],
+)
+
+java_proto_library(
+    name = "uses-base-java-proto",
+    deps = [":uses_base_proto"],
+)
+
+# `base_proto` has its own coordinates, so it's a compile dependency of this
+# artifact rather than bundled into it, and it can be an `exclusions` key.
+java_export(
+    name = "with-published-proto-dep",
+    exclusions = {
+        ":base_proto": ["com.google.protobuf:protobuf-java"],
+    },
+    maven_coordinates = "com.example:uses-base-proto:0.0.1",
+    exports = [":uses-base-java-proto"],
+)
+
+diff_test(
+    name = "validate-pom-with-published-proto-dep",
+    file1 = ":with-published-proto-dep-pom",
+    file2 = "pom-with-published-proto-dep.golden.xml",
+)
+
+genrule(
+    name = "list-published-proto-dep-classes",
+    srcs = [":with-published-proto-dep-project"],
+    outs = ["published-proto-dep-classes.txt"],
+    cmd = "for SRC in $(SRCS); do $(location @bazel_tools//tools/zip:zipper) v $$SRC >> $@; done",
+    tools = ["@bazel_tools//tools/zip:zipper"],
+)
+
+sh_test(
+    name = "check-published-proto-dep-is-not-bundled",
+    srcs = ["check-published-proto-dep-is-not-bundled.sh"],
+    data = [":published-proto-dep-classes.txt"],
+    deps = ["@bazel_tools//tools/bash/runfiles"],
+)
+
 sh_test(
     name = "check-excluded-packages-are-excluded",
     srcs = [
