@@ -8,6 +8,7 @@ kt_jvm_export(
         "Main.kt",
     ],
     maven_coordinates = "com.example:kt:1.0.0",
+    visibility = ["//tests/integration/kt_jvm_export:__subpackages__"],
 )
 
 genrule(
