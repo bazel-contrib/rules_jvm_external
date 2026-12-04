@@ -69,6 +69,8 @@ import org.codehaus.plexus.util.xml.pull.XmlPullParserException;
 @AutoBazelRepository
 public class GradleResolver implements Resolver {
 
+  private static final String FORCE_VERSION_SUFFIX = "!!";
+
   private final EventListener eventListener;
   private final Netrc netrc;
   private final int maxThreads;
@@ -166,7 +168,10 @@ public class GradleResolver implements Resolver {
     // Create lookup cache for requested dependencies
     Set<String> requestedDepKeys =
         requestedDeps.stream()
-            .map(dep -> makeDepKey(dep.getGroup(), dep.getArtifact(), dep.getVersion()))
+            .map(
+                dep ->
+                    makeDepKey(
+                        dep.getGroup(), dep.getArtifact(), withoutForceSuffix(dep.getVersion())))
             .collect(Collectors.toSet());
 
     Set<Conflict> conflicts = new HashSet<>();
@@ -331,6 +336,15 @@ public class GradleResolver implements Resolver {
     }
 
     return new ResolutionResult(graph, conflicts, artifacts);
+  }
+
+  // Forced requests are sent to Gradle as "<version>!!", but resolved dependencies report the bare
+  // version, so strip the suffix before building lookup keys.
+  private static String withoutForceSuffix(String version) {
+    if (version != null && version.endsWith(FORCE_VERSION_SUFFIX)) {
+      return version.substring(0, version.length() - FORCE_VERSION_SUFFIX.length());
+    }
+    return version;
   }
 
   private static String makeDepKey(String group, String artifact, String version) {
@@ -696,7 +710,7 @@ public class GradleResolver implements Resolver {
     // This forces the exact version and prevents transitive dependencies from overriding it
     String version = coordinates.getVersion();
     if (artifact.isForceVersion() && version != null && !version.isEmpty()) {
-      version = version + "!!";
+      version = version + FORCE_VERSION_SUFFIX;
     }
 
     return new GradleDependencyImpl(
