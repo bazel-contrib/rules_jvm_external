@@ -358,6 +358,17 @@ function test_v1_lock_file_format() {
   bazel build @v1_lock_file_format//:io_ous_jtoml >> "$TEST_LOG" 2>&1
 }
 
+function test_builds_with_rules_java_10() {
+  # https://github.com/bazel-contrib/rules_jvm_external/issues/1665
+  # rules_java 10 requires Bazel 8 or later.
+  RELEASE="$(bazel info release | sed -e 's/release //' | cut -d '.' -f 1)"
+  if ! [[ "$RELEASE" =~ ^[0-9]+$ ]] || (( RELEASE < 8 )); then
+    return
+  fi
+
+  (cd tests/integration/rules_java_10 && bazel build --lockfile_mode=off //:greeter //:greeter-pom) >> "$TEST_LOG" 2>&1
+}
+
 function test_dependency_pom_exclusion() {
   bazel query --notool_deps 'deps(@regression_testing_coursier//:org_mockito_mockito_core)' >> "$TEST_LOG" 2>&1
 
@@ -484,6 +495,7 @@ TESTS=(
   "test_found_artifact_with_plus_through_pin_and_build"
   "test_unpinned_found_artifact_with_plus_through_pin_and_build"
   "test_v1_lock_file_format"
+  "test_builds_with_rules_java_10"
   "test_dependency_pom_exclusion"
   "test_transitive_dependency_with_type_of_pom"
   "test_maven_resolver_missing_source_jar"
