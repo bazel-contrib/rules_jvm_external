@@ -758,4 +758,43 @@ public class GradleResolverTest extends ResolverTestBase {
         "Artifacts should not contain conflicting lower version",
         artifacts.containsKey(lowerVersion));
   }
+
+  @Test
+  public void forcedVersionThatCannotBeResolvedFailsResolution() {
+    Coordinates ok = new Coordinates("com.example:ok:1.0");
+    Coordinates missing = new Coordinates("com.example:missing:9.9");
+    Path repo = MavenRepo.create().add(ok).getPath();
+    ResolutionRequest request =
+        new ResolutionRequest()
+            .addRepository(repo.toUri())
+            .addArtifact(new Artifact(ok))
+            .addArtifact(new Artifact(missing, Set.of(), true));
+
+    try {
+      resolver.resolve(request).getResolution();
+      fail("Resolution shouldn't succeed if a forced version is missing from the repository");
+    } catch (Exception e) {
+      assertTrue(String.valueOf(e), e.getCause() instanceof GradleDependencyResolutionException);
+      assertTrue(e.getCause().getMessage().contains("com.example:missing:9.9"));
+    }
+  }
+
+  @Test
+  public void forcedVersionThatWinsOverATransitiveRequestIsNotReportedAsConflict() {
+    Coordinates pinned = new Coordinates("com.example:lib:1.0");
+    Coordinates higher = new Coordinates("com.example:lib:2.0");
+    Coordinates app = new Coordinates("com.example:app:1.0");
+    Path repo = MavenRepo.create().add(pinned).add(higher).add(app, higher).getPath();
+
+    ResolutionResult result =
+        resolver.resolve(
+            new ResolutionRequest()
+                .addRepository(repo.toUri())
+                .addArtifact(new Artifact(app))
+                .addArtifact(new Artifact(pinned, Set.of(), true)));
+
+    assertEquals(Set.of(), result.getConflicts());
+    assertTrue(result.getResolution().nodes().contains(pinned));
+    assertFalse(result.getResolution().nodes().contains(higher));
+  }
 }
