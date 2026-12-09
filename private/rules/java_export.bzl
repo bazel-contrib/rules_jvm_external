@@ -1,5 +1,6 @@
 load("@rules_java//java:java_library.bzl", "java_library")
 load("//:specs.bzl", "parse", _json = "json")
+load(":gradle_module.bzl", "gradle_module")
 load(":javadoc.bzl", "javadoc")
 load(":maven_bom_fragment.bzl", "maven_bom_fragment")
 load(":maven_project_jar.bzl", "DEFAULT_EXCLUDED_WORKSPACES", "maven_project_jar")
@@ -20,6 +21,7 @@ def java_export(
         testonly = None,
         classifier_artifacts = {},
         publish_maven_metadata = False,
+        test_fixtures = None,
         **kwargs):
     """Extends `java_library` to allow maven artifacts to be uploaded.
 
@@ -95,6 +97,9 @@ def java_export(
       visibility: The visibility of the target
       publish_maven_metadata: Whether to publish a maven-metadata.xml to remote repository. Some repositories
             (like AWS CodeArtifact) require the client to publish this file. It is disabled by default.
+      test_fixtures: A `java_export` holding this module's test fixtures, with the same coordinates plus the
+            `test-fixtures` classifier. It's published as this module's `test-fixtures` jar, with Gradle module
+            metadata so Gradle consumers can depend on it with `testFixtures(...)`.
       kwargs: These are passed to [`java_library`](https://bazel.build/reference/be/java#java_library),
         and so may contain any valid parameter for that rule.
     """
@@ -141,6 +146,7 @@ def java_export(
         javadocopts = javadocopts,
         classifier_artifacts = classifier_artifacts,
         publish_maven_metadata = publish_maven_metadata,
+        test_fixtures = test_fixtures,
         doc_deps = doc_deps,
         doc_url = doc_url,
         doc_resources = doc_resources,
@@ -172,6 +178,7 @@ def maven_export(
         doc_excluded_packages = [],
         doc_included_packages = [],
         publish_maven_metadata = False,
+        test_fixtures = None,
         toolchains = None):
     """
     All arguments are the same as java_export with the addition of:
@@ -244,6 +251,9 @@ def maven_export(
       visibility: The visibility of the target
       publish_maven_metadata: Whether to publish a maven-metadata.xml to remote repository. Some repositories
             (like AWS CodeArtifact) require the client to publish this file. It is disabled by default.
+      test_fixtures: A `java_export` holding this module's test fixtures, with the same coordinates plus the
+            `test-fixtures` classifier. It's published as this module's `test-fixtures` jar, with Gradle module
+            metadata so Gradle consumers can depend on it with `testFixtures(...)`.
       kwargs: These are passed to [`java_library`](https://bazel.build/reference/be/java#java_library),
         and so may contain any valid parameter for that rule.
     """
@@ -345,20 +355,45 @@ def maven_export(
         testonly = testonly,
         toolchains = toolchains,
         exclusions = exclusions_dict_json_strings,
+        gradle_metadata = bool(test_fixtures),
     )
 
-    maven_publish(
-        name = "%s.publish" % name,
-        coordinates = maven_coordinates,
-        pom = "%s-pom" % name,
-        artifact = (":%s-maven-artifact" % name) if lib_name else target,
-        classifier_artifacts = {v: k for (k, v) in classifier_artifacts.items() if v},
-        visibility = visibility,
-        tags = tags,
-        testonly = testonly,
-        toolchains = toolchains,
-        publish_maven_metadata = publish_maven_metadata,
-    )
+    module = None
+    if test_fixtures:
+        fixtures = native.package_relative_label(test_fixtures)
+        fixtures_artifact = fixtures.same_package_label(fixtures.name + "-maven-artifact")
+        classifier_artifacts["test-fixtures"] = fixtures_artifact
+        gradle_module(
+            name = "%s-gradle-module" % name,
+            coordinates = maven_coordinates,
+            pom = ":%s-pom" % name,
+            artifact = ":%s-maven-artifact" % name,
+            sources = classifier_artifacts.get("sources"),
+            javadoc = classifier_artifacts.get("javadoc"),
+            test_fixtures_pom = fixtures.same_package_label(fixtures.name + "-pom"),
+            test_fixtures_artifact = fixtures_artifact,
+            visibility = visibility,
+            tags = tags,
+            testonly = testonly,
+        )
+        module = ":%s-gradle-module" % name
+
+    # The publisher takes group:artifact:version, so an export with a classifier, such
+    # as test fixtures, is published by the export it belongs to.
+    if not parse.parse_maven_coordinate(maven_coordinates).get("classifier"):
+        maven_publish(
+            name = "%s.publish" % name,
+            coordinates = maven_coordinates,
+            pom = "%s-pom" % name,
+            artifact = (":%s-maven-artifact" % name) if lib_name else target,
+            classifier_artifacts = {v: k for (k, v) in classifier_artifacts.items() if v},
+            gradle_module = module,
+            visibility = visibility,
+            tags = tags,
+            testonly = testonly,
+            toolchains = toolchains,
+            publish_maven_metadata = publish_maven_metadata,
+        )
 
     # We may want to aggregate several `java_export` targets into a single Maven BOM POM
     # https://maven.apache.org/guides/introduction/introduction-to-dependency-mechanism.html#bill-of-materials-bom-poms

@@ -68,6 +68,7 @@ def _pom_file_impl(ctx):
         pom_template = ctx.file.pom_template,
         out_name = "%s.xml" % ctx.label.name,
         exclusions = exclusions,
+        gradle_metadata = ctx.attr.gradle_metadata,
     )
 
     return [
@@ -112,6 +113,9 @@ The following substitutions are performed on the template file:
         ),
         "coordinates": attr.string(
             doc = "Manual maven coordinates to use",
+        ),
+        "gradle_metadata": attr.bool(
+            doc = "Whether the module also publishes Gradle module metadata, which Gradle then reads instead of the POM.",
         ),
         "additional_dependencies": attr.label_keyed_string_dict(
             doc = "Mapping of `Label`s to the excluded workspace names",
