@@ -1,7 +1,9 @@
 package com.github.bazelbuild.rules_jvm_external.maven;
 
+import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
+import static org.junit.Assert.fail;
 
 import com.github.bazelbuild.rules_jvm_external.maven.MavenSigning.SigningMetadata;
 import com.sun.net.httpserver.HttpServer;
@@ -12,8 +14,13 @@ import java.net.InetSocketAddress;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
+import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.BiFunction;
 import org.junit.Test;
 
 public class MavenPublisherTest {
@@ -157,5 +164,87 @@ public class MavenPublisherTest {
     assertTrue(Files.exists(repoRoot.resolve("example-1.0.0.jar")));
     assertTrue(Files.exists(repoRoot.resolve("example-1.0.0.jar.md5")));
     assertTrue(Files.exists(repoRoot.resolve("example-1.0.0.jar.sha1")));
+  }
+
+  private static final String POM_PATH = "/repository/com/example/example/1.0.0/example-1.0.0.pom";
+
+  @Test
+  public void testPublishHttpRetriesServerErrors() throws Exception {
+    Map<String, AtomicInteger> puts = new ConcurrentHashMap<>();
+    // Every file fails once, as a proxy in front of the repository might.
+    publishPomOnly(puts, false, (path, attempt) -> attempt == 1 ? 503 : 201);
+
+    assertEquals(2, puts.get(POM_PATH).get());
+  }
+
+  @Test
+  public void testPublishHttpDoesNotRetryClientErrors() throws Exception {
+    Map<String, AtomicInteger> puts = new ConcurrentHashMap<>();
+    try {
+      publishPomOnly(puts, false, (path, attempt) -> 403);
+      fail("Expected the upload to fail");
+    } catch (ExecutionException expected) {
+      assertTrue(expected.getMessage(), expected.getMessage().contains("(403)"));
+    }
+
+    assertEquals(1, puts.get(POM_PATH).get());
+  }
+
+  @Test
+  public void testPublishHttpDoesNotRetryMavenMetadata() throws Exception {
+    Map<String, AtomicInteger> puts = new ConcurrentHashMap<>();
+    try {
+      publishPomOnly(
+          puts, true, (path, attempt) -> path.endsWith("/maven-metadata.xml") ? 503 : 201);
+      fail("Expected the maven-metadata.xml upload to fail");
+    } catch (ExecutionException expected) {
+      assertTrue(expected.getMessage(), expected.getMessage().contains("(503)"));
+    }
+
+    assertEquals(1, puts.get("/repository/com/example/example/maven-metadata.xml").get());
+  }
+
+  /**
+   * Publishes a POM to a server that answers each PUT with {@code status.apply(path, attempt)},
+   * counting the PUTs to each path in {@code puts}.
+   */
+  private static void publishPomOnly(
+      Map<String, AtomicInteger> puts,
+      boolean publishMavenMetadata,
+      BiFunction<String, Integer, Integer> status)
+      throws Exception {
+    HttpServer server = HttpServer.create(new InetSocketAddress(0), 0);
+    server.createContext(
+        "/",
+        ex -> {
+          String path = ex.getRequestURI().getPath();
+          ex.getRequestBody().readAllBytes();
+          if ("PUT".equals(ex.getRequestMethod())) {
+            int attempt = puts.computeIfAbsent(path, p -> new AtomicInteger()).incrementAndGet();
+            ex.sendResponseHeaders(status.apply(path, attempt), -1);
+          } else {
+            ex.sendResponseHeaders(404, -1);
+          }
+          ex.close();
+        });
+    server.start();
+
+    File pom = File.createTempFile("pom", ".xml");
+    ExecutorService executor = Executors.newSingleThreadExecutor();
+    try {
+      MavenPublisher.run(
+          "com.example:example:1.0.0",
+          pom.getAbsolutePath(),
+          "",
+          publishMavenMetadata,
+          null,
+          "http://localhost:" + server.getAddress().getPort() + "/repository",
+          null,
+          SigningMetadata.noSigner(),
+          executor);
+    } finally {
+      executor.shutdown();
+      server.stop(0);
+    }
   }
 }

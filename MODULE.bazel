@@ -4,6 +4,9 @@ module(
     bazel_compatibility = [">=7.0.0"],
 )
 
+# Must be first so its C++ toolchain is registered ahead of the autoconfigured
+# one, which rejects the SDKSettings.json dependency newer Xcode clangs emit.
+bazel_dep(name = "apple_support", version = "1.23.1", dev_dependency = True)
 bazel_dep(name = "rules_android", version = "0.7.1")
 bazel_dep(name = "bazel_features", version = "1.33.0")
 bazel_dep(name = "bazel_skylib", version = "1.8.1")
@@ -18,12 +21,6 @@ bazel_dep(name = "toml.bzl", version = "0.3.0")
 bazel_dep(name = "aspect_bazel_lib", version = "2.20.0", dev_dependency = True)
 bazel_dep(name = "protobuf", version = "33.4", dev_dependency = True)
 bazel_dep(name = "stardoc", version = "0.7.2", dev_dependency = True, repo_name = "io_bazel_stardoc")
-
-# Use compatibility_proxy for Bazel 7 compatibility with rules_java 9.x
-# For Bazel 8+, this uses rules_java implementations
-# For Bazel 7, this falls back to native Java rules
-compat_proxy = use_extension("@rules_java//java:rules_java_deps.bzl", "compatibility_proxy")
-use_repo(compat_proxy, "compatibility_proxy")
 
 maven = use_extension(":extensions.bzl", "maven")
 

@@ -336,6 +336,8 @@ function test_coursier_resolution_with_boms() {
       return
     fi
 
+    rm -f tests/custom_maven_install/coursier_resolved_index.json
+
     # should run successfully
     REPIN=1 bazel run @coursier_resolved_with_boms//:pin >> "$TEST_LOG" 2>&1
 
@@ -343,14 +345,28 @@ function test_coursier_resolution_with_boms() {
 
     expect_file_is_not_empty "tests/custom_maven_install/coursier_resolved_install.json"
 
-    # TODO: Add back in once coursier supports index files
-    # expect_file_is_not_empty "tests/custom_maven_install/coursier_resolved_index.json"
+    # Packages are rendered to the index file, never duplicated in the lock file
+    expect_not_in_file '"packages"' tests/custom_maven_install/coursier_resolved_install.json
+
+    expect_file_is_not_empty "tests/custom_maven_install/coursier_resolved_index.json"
+    grep -q '"com.google.auth:google-auth-library-oauth2-http"' tests/custom_maven_install/coursier_resolved_index.json
 }
 
 function test_v1_lock_file_format() {
   # Because we run with `-e` this command succeeding is enough to
   # know that the v1 lock file format was parsed successfully
   bazel build @v1_lock_file_format//:io_ous_jtoml >> "$TEST_LOG" 2>&1
+}
+
+function test_builds_with_rules_java_10() {
+  # https://github.com/bazel-contrib/rules_jvm_external/issues/1665
+  # rules_java 10 requires Bazel 8 or later.
+  RELEASE="$(bazel info release | sed -e 's/release //' | cut -d '.' -f 1)"
+  if ! [[ "$RELEASE" =~ ^[0-9]+$ ]] || (( RELEASE < 8 )); then
+    return
+  fi
+
+  (cd tests/integration/rules_java_10 && bazel build --lockfile_mode=off //:greeter //:greeter-pom) >> "$TEST_LOG" 2>&1
 }
 
 function test_dependency_pom_exclusion() {
@@ -376,7 +392,21 @@ function test_maven_resolution() {
     bazel run @maven_resolved_with_boms//:pin >> "$TEST_LOG" 2>&1
 
     expect_file_is_not_empty "tests/custom_maven_install/maven_resolved_install.json"
+    expect_not_in_file '"packages"' tests/custom_maven_install/maven_resolved_install.json
     expect_file_is_not_empty "tests/custom_maven_install/maven_resolved_index.json"
+}
+
+function test_jvm_import_reduced_classpath() {
+    # `--experimental_java_classpath=bazel_no_fallback` is only available in Bazel 8 or above
+    RELEASE="$(bazel info release | sed -e 's/release //' | cut -d '.' -f 1)"
+    if ! [[ "$RELEASE" =~ ^[0-9]+$ ]] || (( RELEASE < 8 )); then
+      return
+    fi
+
+    # Without the jars from the `.jdeps` of `jvm_import`, the reduced classpath misses the
+    # superclass of the imported class and javac fails instead of falling back to the full one.
+    bazel build --experimental_java_classpath=bazel_no_fallback \
+      //tests/unit/jvm_import:uses_inherited_api_of_imported_jar >> "$TEST_LOG" 2>&1
 }
 
 function test_transitive_dependency_with_type_of_pom {
@@ -460,6 +490,7 @@ TESTS=(
   "test_bom_only_pinning"
   "test_coursier_resolution_with_boms"
   "test_maven_resolution"
+  "test_jvm_import_reduced_classpath"
   "test_dependency_aggregation"
   "test_duplicate_version_error"
   "test_duplicate_version_warning"
@@ -478,6 +509,7 @@ TESTS=(
   "test_found_artifact_with_plus_through_pin_and_build"
   "test_unpinned_found_artifact_with_plus_through_pin_and_build"
   "test_v1_lock_file_format"
+  "test_builds_with_rules_java_10"
   "test_dependency_pom_exclusion"
   "test_transitive_dependency_with_type_of_pom"
   "test_maven_resolver_missing_source_jar"

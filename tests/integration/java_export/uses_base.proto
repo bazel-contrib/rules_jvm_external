@@ -1,0 +1,9 @@
+syntax = "proto3";
+
+import "tests/integration/java_export/base.proto";
+
+option java_package = "com.github.bazelbuild.rules_jvm_external.java_export.usesbase";
+
+message UsesBase {
+  Base base = 1;
+}

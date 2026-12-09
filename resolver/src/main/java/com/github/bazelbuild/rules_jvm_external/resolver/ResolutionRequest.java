@@ -92,9 +92,15 @@ public class ResolutionRequest {
     Objects.requireNonNull(coordinates, "Maven coordinates");
 
     Coordinates coords = new Coordinates(coordinates);
+    // An extension named in the coordinate string is an explicit packaging declaration.
+    String[] parts = coordinates.split(":");
+    boolean packagingExplicit = parts.length == 4 || (parts.length == 5 && !parts[2].isEmpty());
     Artifact artifact =
         new Artifact(
-            coords, Stream.of(exclusions).map(Coordinates::new).collect(Collectors.toSet()));
+            coords,
+            Stream.of(exclusions).map(Coordinates::new).collect(Collectors.toSet()),
+            /* forceVersion = */ false,
+            packagingExplicit);
 
     return addArtifact(artifact);
   }
@@ -128,7 +134,7 @@ public class ResolutionRequest {
 
     getRepositories().forEach(toReturn::addRepository);
     amended.forEach(toReturn::addArtifact);
-    getBoms().stream().map(Objects::toString).forEach(toReturn::addBom);
+    getBoms().forEach(toReturn::addBom);
     getGlobalExclusions().forEach(toReturn::exclude);
     toReturn.useUnsafeSharedCache = isUseUnsafeSharedCache();
     toReturn.userHome = userHome;
