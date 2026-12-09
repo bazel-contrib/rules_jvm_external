@@ -102,6 +102,25 @@ java_export(
     ],
 )
 
+# Published with Gradle module metadata, so Gradle can resolve testFixtures(...).
+java_export(
+    name = "with-test-fixtures",
+    srcs = ["Dependency.java"],
+    classifier_artifacts = {"test-fixtures": ":with-test-fixtures-test-fixtures-maven-artifact"},
+    gradle_metadata = True,
+    maven_coordinates = "com.example:with-test-fixtures:1.0.0",
+    tags = ["no-javadocs"],
+    deps = [artifact("com.google.guava:guava")],
+)
+
+java_export(
+    name = "with-test-fixtures-test-fixtures",
+    srcs = ["FakeDependency.java"],
+    maven_coordinates = "com.example:with-test-fixtures:jar:test-fixtures:1.0.0",
+    tags = ["no-javadocs"],
+    deps = [":with-test-fixtures"],
+)
+
 java_export(
     name = "with-manifest",
     srcs = ["Main.java"],

@@ -204,12 +204,14 @@ public class MavenPublisher {
         String classifier = splits[0];
         Path artifact = Paths.get(splits[1]);
         String ext = getMavenArtifactExtension(splits[1]);
+        // An empty classifier, as for Gradle module metadata, uploads <artifactId>-<version>.<ext>.
+        String suffix = classifier.isEmpty() ? "." + ext : String.format("-%s.%s", classifier, ext);
         futures.add(
             upload(
                 repo,
                 credentials,
                 coords,
-                String.format("-%s.%s", classifier, ext),
+                suffix,
                 artifact,
                 signingMetadata,
                 executor));

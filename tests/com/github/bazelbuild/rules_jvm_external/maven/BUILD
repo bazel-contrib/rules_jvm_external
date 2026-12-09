@@ -28,6 +28,27 @@ java_test(
 )
 
 java_test(
+    name = "GradleModuleGeneratorTest",
+    srcs = ["GradleModuleGeneratorTest.java"],
+    test_class = "com.github.bazelbuild.rules_jvm_external.maven.GradleModuleGeneratorTest",
+    deps = [
+        "//private/tools/java/com/github/bazelbuild/rules_jvm_external/maven:gradle-module-generator-lib",
+        artifact(
+            "com.google.code.gson:gson",
+            repository_name = "rules_jvm_external_deps",
+        ),
+        artifact(
+            "junit:junit",
+            repository_name = "regression_testing_coursier",
+        ),
+        artifact(
+            "org.apache.maven:maven-model",
+            repository_name = "rules_jvm_external_deps",
+        ),
+    ],
+)
+
+java_test(
     name = "MavenPublisherTest",
     srcs = ["MavenPublisherTest.java"],
     env = {

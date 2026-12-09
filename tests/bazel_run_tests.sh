@@ -215,6 +215,23 @@ function test_m2local_testing_found_local_artifact_after_build_copy() {
   expect_log "Assuming maven local for artifact: com.example:kt:1.0.0"
 }
 
+function test_publish_test_fixtures_with_gradle_module_metadata {
+  m2local_dir=$(mktemp -d)
+  jar_dir="${m2local_dir}/com/example/with-test-fixtures/1.0.0"
+
+  bazel run --define maven_repo="file://${m2local_dir}" //tests/integration/java_export:with-test-fixtures.publish >> "$TEST_LOG" 2>&1
+
+  if [[ ! -f "${jar_dir}/with-test-fixtures-1.0.0-test-fixtures.jar" ]] || [[ ! -f "${jar_dir}/with-test-fixtures-1.0.0.module" ]]; then
+    echo "Test fixtures jar or Gradle module metadata not published"
+    exit 1
+  fi
+  if ! grep -q "published-with-gradle-metadata" "${jar_dir}/with-test-fixtures-1.0.0.pom"; then
+    echo "POM does not point Gradle at the module metadata"
+    exit 1
+  fi
+  rm -rf "${m2local_dir}"
+}
+
 function test_publish_java_binary_jar_with_maven_export {
   m2local_dir="${HOME}/.m2/repository"
   jar_dir="${m2local_dir}/com/example_binary/exe/1.0.0"
@@ -517,6 +534,7 @@ TESTS=(
   "test_when_both_pom_and_jar_artifact_are_available_jar_artifact_is_present"
   "test_when_both_pom_and_jar_artifact_are_dependencies_jar_artifact_is_present"
   "test_publish_java_binary_jar_with_maven_export"
+  "test_publish_test_fixtures_with_gradle_module_metadata"
   # "test_gradle_metadata_is_resolved_correctly_for_aar_artifact"
   "test_gradle_metadata_is_resolved_correctly_for_jvm_artifact"
   "test_gradle_versions_catalog"
