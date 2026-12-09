@@ -1,0 +1,7 @@
+syntax = "proto3";
+
+option java_package = "com.github.bazelbuild.rules_jvm_external.java_export.base";
+
+message Base {
+  string name = 1;
+}

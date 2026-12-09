@@ -76,6 +76,7 @@ def kt_jvm_export(
     # Construct the kt_jvm_library we'll export from here.
     kt_jvm_library(
         name = lib_name,
+        visibility = visibility,
         tags = tags + maven_coordinates_tags,
         testonly = testonly,
         **kwargs

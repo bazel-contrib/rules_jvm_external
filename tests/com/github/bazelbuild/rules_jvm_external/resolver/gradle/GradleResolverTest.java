@@ -38,6 +38,7 @@ import com.github.bazelbuild.rules_jvm_external.resolver.remote.DownloadResult;
 import com.github.bazelbuild.rules_jvm_external.resolver.remote.Downloader;
 import com.github.bazelbuild.rules_jvm_external.resolver.ui.NullListener;
 import com.google.common.graph.Graph;
+import com.google.common.hash.Hashing;
 import com.google.devtools.build.runfiles.AutoBazelRepository;
 import com.google.devtools.build.runfiles.Runfiles;
 import java.io.IOException;
@@ -63,6 +64,60 @@ public class GradleResolverTest extends ResolverTestBase {
   @Override
   protected Resolver getResolver(Netrc netrc, EventListener listener) {
     return new GradleResolver(netrc, ResolverConfig.DEFAULT_MAX_THREADS, listener);
+  }
+
+  @Test
+  public void preservesTgzCoordinatesAndChecksumInLockFile() throws IOException {
+    Coordinates coords = new Coordinates("com.example:archive:tgz:linux:1.0");
+    Path repo =
+        MavenRepo.create().add(coords).addArtifactOnly(coords.setExtension("jar")).getPath();
+    URI repository = repo.toUri();
+    String expectedSha =
+        Hashing.sha256()
+            .hashBytes(Files.readAllBytes(repo.resolve(coords.toRepoPath())))
+            .toString();
+
+    ResolutionResult resolved = resolver.resolve(prepareRequestFor(repository, coords));
+
+    assertEquals(Set.of(coords), resolved.getResolution().nodes());
+    Path resolvedPath = resolved.getArtifacts().get(coords).getPath().orElseThrow();
+    assertEquals("archive-1.0-linux.tgz", resolvedPath.getFileName().toString());
+
+    DownloadResult download =
+        new Downloader(
+                Netrc.fromUserHome(),
+                tempFolder.newFolder("local-repo").toPath(),
+                Set.of(repository),
+                new NullListener(),
+                false,
+                Map.of(coords, resolvedPath))
+            .download(coords);
+
+    assertEquals(coords, download.getCoordinates());
+    assertEquals(Optional.of(expectedSha), download.getSha256());
+
+    DependencyInfo info =
+        new DependencyInfo(
+            download.getCoordinates(),
+            download.getRepositories(),
+            download.getPath(),
+            download.getSha256(),
+            Set.of(),
+            Set.of(),
+            Set.of(),
+            new TreeMap<>());
+    Map<String, Object> lockFile =
+        new V3LockFile(Set.of(repository), Set.of(info), Set.of()).render();
+
+    assertEquals(
+        Map.of(
+            "com.example:archive:tgz",
+            Map.of("version", "1.0", "shasums", Map.of("linux", expectedSha))),
+        lockFile.get("artifacts"));
+    Map<?, ?> repositories = (Map<?, ?>) lockFile.get("repositories");
+    assertEquals(1, repositories.size());
+    assertEquals(repository, URI.create((String) repositories.keySet().iterator().next()));
+    assertEquals(Set.of("com.example:archive:tgz:linux"), repositories.values().iterator().next());
   }
 
   @Test
@@ -313,8 +368,7 @@ public class GradleResolverTest extends ResolverTestBase {
                         Set.of(),
                         Set.of(),
                         new TreeMap<>())),
-                Set.of(),
-                false)
+                Set.of())
             .render();
 
     Map<String, Integer> hashes = AbstractMain.calculateArtifactHash(rendered);
@@ -487,6 +541,103 @@ public class GradleResolverTest extends ResolverTestBase {
   }
 
   @Test
+  public void forcedBomOverridesHigherTransitiveBomAndManagedVersions()
+      throws IOException, XMLStreamException {
+    assertBomControlsAlignment(true);
+  }
+
+  @Test
+  public void ordinaryBomAllowsHigherTransitiveBomAndManagedVersions()
+      throws IOException, XMLStreamException {
+    assertBomControlsAlignment(false);
+  }
+
+  private void assertBomControlsAlignment(boolean forceVersion)
+      throws IOException, XMLStreamException {
+    Coordinates bom = new Coordinates("com.example:bom:pom:1.0");
+    Coordinates newerBom = new Coordinates("com.example:bom:pom:2.0");
+    Coordinates managed = new Coordinates("com.example:managed:1.0");
+    Coordinates newerManaged = new Coordinates("com.example:managed:2.0");
+    Coordinates app = new Coordinates("com.example:app:1.0");
+
+    MavenRepo repo =
+        MavenRepo.create()
+            .add(createBom(bom, managed))
+            .add(createBom(newerBom, newerManaged))
+            .add(managed)
+            .add(newerManaged);
+    Runfiles runfiles =
+        Runfiles.preload().withSourceRepository(AutoBazelRepository_GradleResolverTest.NAME);
+    Path metadata =
+        Paths.get(
+            runfiles.rlocation(
+                "rules_jvm_external/tests/com/github/bazelbuild/rules_jvm_external/resolver/gradle/fixtures/transitiveBom/app-1.0.module"));
+    new GradleModuleMetadataHelper(repo).addToMavenRepo(app, Files.readString(metadata));
+
+    Path argsFile = tempFolder.newFile().toPath();
+    Files.writeString(
+        argsFile,
+        """
+        {
+          "repositories": ["%s"],
+          "boms": [
+            {"group": "com.example", "artifact": "bom", "version": "1.0", "force_version": %s}
+          ],
+          "artifacts": [
+            {"group": "com.example", "artifact": "managed"},
+            {"group": "com.example", "artifact": "app", "version": "1.0"}
+          ]
+        }
+        """
+            .formatted(repo.getPath().toUri(), forceVersion));
+    ResolutionRequest request =
+        new ResolverConfig(new NullListener(), "--argsfile", argsFile.toString())
+            .getResolutionRequest();
+    request.useUnsafeSharedCache(false);
+
+    Graph<Coordinates> resolved = resolver.resolve(request).getResolution();
+
+    assertEquals(Set.of(app, forceVersion ? managed : newerManaged), resolved.nodes());
+    assertEquals(Set.of(forceVersion ? managed : newerManaged), resolved.successors(app));
+  }
+
+  private Model createBom(Coordinates coordinates, Coordinates managed) {
+    Dependency dependency = new Dependency();
+    dependency.setGroupId(managed.getGroupId());
+    dependency.setArtifactId(managed.getArtifactId());
+    dependency.setVersion(managed.getVersion());
+    DependencyManagement management = new DependencyManagement();
+    management.addDependency(dependency);
+    Model bom = createModel(coordinates);
+    bom.setPackaging("pom");
+    bom.setDependencyManagement(management);
+    return bom;
+  }
+
+  @Test
+  public void failsWhenAVersionlessRootManagedByABomCannotBeResolved() throws IOException {
+    Coordinates managed = new Coordinates("com.example:managed:1.0");
+    Coordinates bom = new Coordinates("com.example:bom:1.0");
+    Coordinates other = new Coordinates("com.example:other:1.0");
+    Path repo = MavenRepo.create().add(other).add(createBom(bom, managed)).getPath();
+
+    ResolutionRequest request =
+        new ResolutionRequest()
+            .addRepository(repo.toUri())
+            .addBom(bom)
+            .addArtifact(new Artifact(other))
+            .addArtifact(new Artifact(new Coordinates("com.example:managed")));
+
+    try {
+      resolver.resolve(request).getResolution();
+      fail("Resolution shouldn't succeed if a BOM-managed root is missing from the repository");
+    } catch (Exception e) {
+      assertTrue(e.getCause() instanceof GradleDependencyResolutionException);
+      assertTrue(e.getCause().getMessage().contains("com.example:managed:1.0"));
+    }
+  }
+
+  @Test
   public void forcedVersionBelowBomConstraintKeepsBomManagedRootsResolvable() {
     // Mirrors the Cash Loanstar shape: a BOM manages `lib` at 2.0 while the root pins it at
     // 1.0 with force_version, and another root is versionless, relying on the BOM. The pin
@@ -511,8 +662,7 @@ public class GradleResolverTest extends ResolverTestBase {
     managedDeps.addDependency(managedDep);
     bomModel.setDependencyManagement(managedDeps);
 
-    Path repo =
-        MavenRepo.create().add(pinned).add(higher).add(managed).add(bomModel).getPath();
+    Path repo = MavenRepo.create().add(pinned).add(higher).add(managed).add(bomModel).getPath();
 
     ResolutionRequest request =
         new ResolutionRequest()
@@ -607,5 +757,44 @@ public class GradleResolverTest extends ResolverTestBase {
     assertFalse(
         "Artifacts should not contain conflicting lower version",
         artifacts.containsKey(lowerVersion));
+  }
+
+  @Test
+  public void forcedVersionThatCannotBeResolvedFailsResolution() {
+    Coordinates ok = new Coordinates("com.example:ok:1.0");
+    Coordinates missing = new Coordinates("com.example:missing:9.9");
+    Path repo = MavenRepo.create().add(ok).getPath();
+    ResolutionRequest request =
+        new ResolutionRequest()
+            .addRepository(repo.toUri())
+            .addArtifact(new Artifact(ok))
+            .addArtifact(new Artifact(missing, Set.of(), true));
+
+    try {
+      resolver.resolve(request).getResolution();
+      fail("Resolution shouldn't succeed if a forced version is missing from the repository");
+    } catch (Exception e) {
+      assertTrue(String.valueOf(e), e.getCause() instanceof GradleDependencyResolutionException);
+      assertTrue(e.getCause().getMessage().contains("com.example:missing:9.9"));
+    }
+  }
+
+  @Test
+  public void forcedVersionThatWinsOverATransitiveRequestIsNotReportedAsConflict() {
+    Coordinates pinned = new Coordinates("com.example:lib:1.0");
+    Coordinates higher = new Coordinates("com.example:lib:2.0");
+    Coordinates app = new Coordinates("com.example:app:1.0");
+    Path repo = MavenRepo.create().add(pinned).add(higher).add(app, higher).getPath();
+
+    ResolutionResult result =
+        resolver.resolve(
+            new ResolutionRequest()
+                .addRepository(repo.toUri())
+                .addArtifact(new Artifact(app))
+                .addArtifact(new Artifact(pinned, Set.of(), true)));
+
+    assertEquals(Set.of(), result.getConflicts());
+    assertTrue(result.getResolution().nodes().contains(pinned));
+    assertFalse(result.getResolution().nodes().contains(higher));
   }
 }

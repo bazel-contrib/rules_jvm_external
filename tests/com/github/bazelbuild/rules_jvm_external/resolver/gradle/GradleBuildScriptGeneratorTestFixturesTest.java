@@ -121,6 +121,54 @@ public class GradleBuildScriptGeneratorTestFixturesTest {
     return new Coordinates("com.example", "sample", "jar", null, "1.0");
   }
 
+  @Test
+  public void versionlessClassifierWithExplicitPackagingUsesArtifactBlock() throws Exception {
+    String script = renderScriptWith("", "linux-aarch_64", "jar");
+
+    assertTrue(script.contains("implementation(\"com.example:sample\") {"));
+    assertTrue(script.contains("classifier = \"linux-aarch_64\""));
+    assertTrue(script.contains("extension = \"jar\""));
+    assertFalse(script.contains("@jar"));
+  }
+
+  @Test
+  public void nullVersionClassifierWithExplicitPackagingUsesArtifactBlock() throws Exception {
+    String script = renderScriptWith(null, "linux-aarch_64", "jar");
+
+    assertTrue(script.contains("implementation(\"com.example:sample\") {"));
+    assertTrue(script.contains("classifier = \"linux-aarch_64\""));
+  }
+
+  @Test
+  public void versionlessClassifierWithoutExtensionOmitsExtension() throws Exception {
+    assertRenders("", "linux-aarch_64", null, "\"com.example:sample::linux-aarch_64\"");
+  }
+
+  @Test
+  public void versionlessTestFixturesUsesTestFixturesNotation() throws Exception {
+    assertRenders("", "test-fixtures", "jar", "testFixtures(\"com.example:sample\")");
+  }
+
+  @Test
+  public void versionlessWithoutClassifierOmitsVersionSlot() throws Exception {
+    assertRenders("", null, null, "\"com.example:sample\"");
+  }
+
+  private void assertRenders(String version, String classifier, String extension, String expected)
+      throws Exception {
+    String script = renderScriptWith(version, classifier, extension);
+
+    assertTrue(script, script.contains("implementation(" + expected + ")"));
+  }
+
+  private String renderScriptWith(String version, String classifier, String extension)
+      throws Exception {
+    return renderBuildScript(
+        List.of(
+            new GradleDependencyImpl(
+                "com.example", "sample", version, List.of(), classifier, extension)));
+  }
+
   private String renderBuildScript(List<GradleDependency> dependencies) throws Exception {
     Runfiles runfiles =
         Runfiles.preload()

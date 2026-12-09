@@ -1,3 +1,4 @@
 examples/
 scripts/node_modules/
 third_party/bazel_json/test
+tests/integration/rules_java_10/
