@@ -232,6 +232,14 @@ function test_publish_test_fixtures_with_gradle_module_metadata {
   rm -rf "${m2local_dir}"
 }
 
+function test_classifier_export_has_no_publish_target {
+  targets=$(bazel query 'kind(maven_publish, //tests/integration/java_export:all)' 2>> "$TEST_LOG")
+  if [[ "$targets" != *":with-test-fixtures.publish"* ]] || [[ "$targets" == *":with-test-fixtures-test-fixtures.publish"* ]]; then
+    echo "Expected a .publish for the main export and none for its test fixtures"
+    exit 1
+  fi
+}
+
 function test_publish_java_binary_jar_with_maven_export {
   m2local_dir="${HOME}/.m2/repository"
   jar_dir="${m2local_dir}/com/example_binary/exe/1.0.0"
@@ -535,6 +543,7 @@ TESTS=(
   "test_when_both_pom_and_jar_artifact_are_dependencies_jar_artifact_is_present"
   "test_publish_java_binary_jar_with_maven_export"
   "test_publish_test_fixtures_with_gradle_module_metadata"
+  "test_classifier_export_has_no_publish_target"
   # "test_gradle_metadata_is_resolved_correctly_for_aar_artifact"
   "test_gradle_metadata_is_resolved_correctly_for_jvm_artifact"
   "test_gradle_versions_catalog"
