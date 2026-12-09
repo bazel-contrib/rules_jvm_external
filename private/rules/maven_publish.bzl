@@ -52,6 +52,10 @@ def _maven_publish_impl(ctx):
         file = target_files[0]
         classifier_artifacts_dict[classifier] = file
 
+    extra_artifacts = ["{}={}".format(classifier, file.short_path) for (classifier, file) in classifier_artifacts_dict.items()]
+    if ctx.file.gradle_module:
+        extra_artifacts.append("=" + ctx.file.gradle_module.short_path)
+
     ctx.actions.write(
         output = executable,
         is_executable = True,
@@ -67,12 +71,12 @@ def _maven_publish_impl(ctx):
             user = _escape_arg(user),
             pom = ctx.file.pom.short_path,
             artifact = artifacts_short_path,
-            classifier_artifacts = ",".join(["{}={}".format(classifier, file.short_path) for (classifier, file) in classifier_artifacts_dict.items()]),
+            classifier_artifacts = ",".join(extra_artifacts),
             publish_maven_metadata = ctx.attr.publish_maven_metadata,
         ),
     )
 
-    files = [ctx.file.pom] + ctx.files.classifier_artifacts
+    files = [ctx.file.pom] + ctx.files.classifier_artifacts + ctx.files.gradle_module
     if ctx.file.artifact:
         files.append(ctx.file.artifact)
 
@@ -126,6 +130,10 @@ When signing with GPG, the current default key is used.
             allow_single_file = True,
         ),
         "classifier_artifacts": attr.label_keyed_string_dict(allow_files = True),
+        "gradle_module": attr.label(
+            allow_single_file = [".module"],
+            doc = "Gradle module metadata, uploaded as `<artifactId>-<version>.module`.",
+        ),
         "publish_maven_metadata": attr.bool(
             default = False,
             doc = "Whether to publish a maven-metadata.xml to the Maven repository",

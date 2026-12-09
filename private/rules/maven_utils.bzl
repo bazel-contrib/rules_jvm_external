@@ -153,7 +153,8 @@ def generate_pom(
         unversioned_dep_coordinates = [],
         versioned_export_dep_coordinates = [],
         indent = 8,
-        exclusions = {}):
+        exclusions = {},
+        gradle_metadata = False):
     versioned_export_dep_coordinates_set = {
         k: None
         for k in versioned_export_dep_coordinates
@@ -209,6 +210,9 @@ def generate_pom(
         deps.append(format_dep(unpacked, scope = new_scope, indent = indent, exclusions = exclusions.get(dep, {}), include_version = include_version))
 
     substitutions.update({"{dependencies}": "\n".join(deps)})
+    if gradle_metadata:
+        # Gradle reads a module's .module file only if its POM has this comment.
+        substitutions["<modelVersion>"] = "<!-- do_not_remove: published-with-gradle-metadata -->\n    <modelVersion>"
 
     out = ctx.actions.declare_file("%s" % out_name)
     ctx.actions.expand_template(
