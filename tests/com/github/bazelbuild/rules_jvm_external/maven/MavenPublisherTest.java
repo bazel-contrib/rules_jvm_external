@@ -54,6 +54,31 @@ public class MavenPublisherTest {
   }
 
   @Test
+  public void testPublishLocalWithoutClassifier() throws Exception {
+    File pom = File.createTempFile("pom", ".xml");
+    File jar = File.createTempFile("example-project", ".jar");
+    File module = File.createTempFile("example-project", ".module");
+    final Path root = Files.createTempDirectory(Paths.get(System.getenv("TEST_TMPDIR")), "repo");
+
+    ExecutorService executor = Executors.newSingleThreadExecutor();
+    MavenPublisher.run(
+        "com.example:example:1.0.0",
+        pom.getAbsolutePath(),
+        jar.getAbsolutePath(),
+        false,
+        "=" + module.getAbsolutePath(),
+        root.toUri().toString(),
+        null,
+        SigningMetadata.noSigner(),
+        executor);
+    executor.shutdown();
+
+    Path repoRoot = root.resolve("com/example/example/1.0.0");
+    assertTrue(Files.exists(repoRoot.resolve("example-1.0.0.module")));
+    assertTrue(Files.exists(repoRoot.resolve("example-1.0.0.module.sha1")));
+  }
+
+  @Test
   public void testPublishLocalPomOnly() throws Exception {
     File pom = File.createTempFile("pom", ".xml");
     final Path root = Paths.get(System.getenv("TEST_TMPDIR"));

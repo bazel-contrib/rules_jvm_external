@@ -75,6 +75,33 @@ java_library(
 )
 
 java_binary(
+    name = "GradleModuleGenerator",
+    main_class = "com.github.bazelbuild.rules_jvm_external.maven.GradleModuleGenerator",
+    visibility = ["//visibility:public"],
+    runtime_deps = [":gradle-module-generator-lib"],
+)
+
+java_library(
+    name = "gradle-module-generator-lib",
+    srcs = ["GradleModuleGenerator.java"],
+    visibility = ["//tests/com/github/bazelbuild/rules_jvm_external/maven:__pkg__"],
+    deps = [
+        artifact(
+            "com.google.code.gson:gson",
+            repository_name = "rules_jvm_external_deps",
+        ),
+        artifact(
+            "org.apache.maven:maven-model",
+            repository_name = "rules_jvm_external_deps",
+        ),
+        artifact(
+            "org.codehaus.plexus:plexus-xml",
+            repository_name = "rules_jvm_external_deps",
+        ),
+    ],
+)
+
+java_binary(
     name = "outdated",
     srcs = ["Outdated.java"],
     main_class = "com.github.bazelbuild.rules_jvm_external.maven.Outdated",
