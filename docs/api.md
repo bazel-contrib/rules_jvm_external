@@ -57,7 +57,9 @@ Extends `java_library` to allow maven artifacts to be uploaded.
 
 This macro can be used as a drop-in replacement for `java_library`, but
 also generates an implicit `name.publish` target that can be run to publish
-maven artifacts derived from this macro to a maven repository. The publish
+maven artifacts derived from this macro to a maven repository. An export
+whose `maven_coordinates` have a classifier has no `name.publish`: the
+export that lists it in `classifier_artifacts` publishes it. The publish
 rule understands the following variables (declared using `--define` when
 using `bazel run`, or as environment variables in ALL_CAPS form):
 
