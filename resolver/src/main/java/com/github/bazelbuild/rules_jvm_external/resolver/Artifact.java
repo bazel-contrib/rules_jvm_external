@@ -37,7 +37,7 @@ public class Artifact {
 
   public Artifact(
       Coordinates coordinates, Collection<Coordinates> exclusions, boolean forceVersion) {
-    this(coordinates, exclusions, forceVersion, false);
+    this(coordinates, exclusions, forceVersion, isPackagingExplicit(coordinates));
   }
 
   public Artifact(
@@ -49,6 +49,13 @@ public class Artifact {
     this.exclusions = ImmutableSet.copyOf(exclusions);
     this.forceVersion = forceVersion;
     this.packagingExplicit = packagingExplicit;
+  }
+
+  // A non-default extension is a deliberate packaging declaration, so preserve it even when
+  // the caller builds an artifact without passing the flag explicitly.
+  private static boolean isPackagingExplicit(Coordinates coordinates) {
+    String extension = coordinates.getExtension();
+    return extension != null && !extension.isEmpty() && !"jar".equals(extension);
   }
 
   public Coordinates getCoordinates() {

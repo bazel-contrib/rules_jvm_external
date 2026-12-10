@@ -19,6 +19,7 @@ import static org.junit.Assert.assertTrue;
 
 import com.github.bazelbuild.rules_jvm_external.Coordinates;
 import com.github.bazelbuild.rules_jvm_external.resolver.Artifact;
+import com.github.bazelbuild.rules_jvm_external.resolver.ResolutionRequest;
 import com.github.bazelbuild.rules_jvm_external.resolver.gradle.models.ExclusionImpl;
 import com.github.bazelbuild.rules_jvm_external.resolver.gradle.models.GradleDependency;
 import com.github.bazelbuild.rules_jvm_external.resolver.gradle.models.GradleDependencyImpl;
@@ -113,6 +114,17 @@ public class GradleBuildScriptGeneratorTestFixturesTest {
     assertFalse(script.contains("@so"));
   }
 
+  @Test
+  public void nonDefaultExtensionWithoutExplicitFlagUsesArtifactBlock() throws Exception {
+    String script =
+        renderBuildScript(
+            List.of(createDependency(new Artifact(coordinates().setExtension("aar")))));
+
+    assertTrue(script.contains("implementation(\"com.example:sample:1.0\") {"));
+    assertTrue(script.contains("extension = \"aar\""));
+    assertFalse(script.contains("@aar"));
+  }
+
   private GradleDependency createDependency(Artifact artifact) {
     return new GradleResolver(null, 1, event -> {}).createDependency(artifact);
   }
@@ -169,7 +181,24 @@ public class GradleBuildScriptGeneratorTestFixturesTest {
                 "com.example", "sample", version, List.of(), classifier, extension)));
   }
 
+  @Test
+  public void bomPackagingDoesNotLeakIntoPlatformNotation() throws Exception {
+    // `addBom` gives BOMs a "pom" extension, which must not change their rendering.
+    Artifact bom = new ResolutionRequest().addBom("com.example:sample:1.0").getBoms().get(0);
+
+    String script = renderBuildScript(List.of(), List.of(createDependency(bom)));
+
+    assertTrue(script.contains("platform(\"com.example:sample:1.0\")"));
+    assertFalse(script.contains("@pom"));
+    assertFalse(script.contains("artifact {"));
+  }
+
   private String renderBuildScript(List<GradleDependency> dependencies) throws Exception {
+    return renderBuildScript(dependencies, List.of());
+  }
+
+  private String renderBuildScript(List<GradleDependency> dependencies, List<GradleDependency> boms)
+      throws Exception {
     Runfiles runfiles =
         Runfiles.preload()
             .withSourceRepository(
@@ -185,7 +214,7 @@ public class GradleBuildScriptGeneratorTestFixturesTest {
         output,
         List.of(new Repository(URI.create("https://repo1.maven.org/maven2"))),
         dependencies,
-        List.of(),
+        boms,
         List.of(),
         false);
 
