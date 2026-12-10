@@ -1,4 +1,4 @@
-load("@compatibility_proxy//:proxy.bzl", "JavaInfo")
+load("@rules_java//java/common:java_info.bzl", "JavaInfo")
 load(":has_maven_deps.bzl", "MavenInfo", "calculate_artifact_jars", "has_maven_deps")
 load(
     ":maven_utils.bzl",
@@ -68,6 +68,7 @@ def _pom_file_impl(ctx):
         pom_template = ctx.file.pom_template,
         out_name = "%s.xml" % ctx.label.name,
         exclusions = exclusions,
+        gradle_metadata = ctx.attr.gradle_metadata,
     )
 
     return [
@@ -112,6 +113,9 @@ The following substitutions are performed on the template file:
         ),
         "coordinates": attr.string(
             doc = "Manual maven coordinates to use",
+        ),
+        "gradle_metadata": attr.bool(
+            doc = "Whether to add the marker that tells Gradle to read the module's Gradle module metadata.",
         ),
         "additional_dependencies": attr.label_keyed_string_dict(
             doc = "Mapping of `Label`s to the excluded workspace names",

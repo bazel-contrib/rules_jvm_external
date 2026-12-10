@@ -102,6 +102,25 @@ java_export(
     ],
 )
 
+# Published with Gradle module metadata, so Gradle can resolve testFixtures(...).
+java_export(
+    name = "with-test-fixtures",
+    srcs = ["Dependency.java"],
+    classifier_artifacts = {"test-fixtures": ":with-test-fixtures-test-fixtures-maven-artifact"},
+    gradle_metadata = True,
+    maven_coordinates = "com.example:with-test-fixtures:1.0.0",
+    tags = ["no-javadocs"],
+    deps = [artifact("com.google.guava:guava")],
+)
+
+java_export(
+    name = "with-test-fixtures-test-fixtures",
+    srcs = ["FakeDependency.java"],
+    maven_coordinates = "com.example:with-test-fixtures:jar:test-fixtures:1.0.0",
+    tags = ["no-javadocs"],
+    deps = [":with-test-fixtures"],
+)
+
 java_export(
     name = "with-manifest",
     srcs = ["Main.java"],
@@ -203,6 +222,55 @@ java_export(
     },
     maven_coordinates = "com.example:example-with-proto:0.0.1",
     runtime_deps = [":example-proto-library"],
+)
+
+proto_library(
+    name = "base_proto",
+    srcs = ["base.proto"],
+    tags = ["maven_coordinates=com.example:base-proto:0.0.1"],
+)
+
+proto_library(
+    name = "uses_base_proto",
+    srcs = ["uses_base.proto"],
+    deps = [":base_proto"],
+)
+
+java_proto_library(
+    name = "uses-base-java-proto",
+    deps = [":uses_base_proto"],
+)
+
+# `base_proto` has its own coordinates, so it's a compile dependency of this
+# artifact rather than bundled into it, and it can be an `exclusions` key.
+java_export(
+    name = "with-published-proto-dep",
+    exclusions = {
+        ":base_proto": ["com.google.protobuf:protobuf-java"],
+    },
+    maven_coordinates = "com.example:uses-base-proto:0.0.1",
+    exports = [":uses-base-java-proto"],
+)
+
+diff_test(
+    name = "validate-pom-with-published-proto-dep",
+    file1 = ":with-published-proto-dep-pom",
+    file2 = "pom-with-published-proto-dep.golden.xml",
+)
+
+genrule(
+    name = "list-published-proto-dep-classes",
+    srcs = [":with-published-proto-dep-project"],
+    outs = ["published-proto-dep-classes.txt"],
+    cmd = "for SRC in $(SRCS); do $(location @bazel_tools//tools/zip:zipper) v $$SRC >> $@; done",
+    tools = ["@bazel_tools//tools/zip:zipper"],
+)
+
+sh_test(
+    name = "check-published-proto-dep-is-not-bundled",
+    srcs = ["check-published-proto-dep-is-not-bundled.sh"],
+    data = [":published-proto-dep-classes.txt"],
+    deps = ["@bazel_tools//tools/bash/runfiles"],
 )
 
 sh_test(

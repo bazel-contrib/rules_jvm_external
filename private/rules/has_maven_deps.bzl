@@ -1,4 +1,4 @@
-load("@compatibility_proxy//:proxy.bzl", "JavaInfo")
+load("@rules_java//java/common:java_info.bzl", "JavaInfo")
 
 MavenInfo = provider(
     fields = {
@@ -97,6 +97,14 @@ _ASPECT_ATTRS = [
     "runtime_deps",
 ]
 
+# Rules whose `deps` are part of their API. Code generated from a proto uses the
+# messages it imports in its own signatures, so consumers compile against them.
+_DEPS_ARE_EXPORTED_KINDS = [
+    "java_lite_proto_library",
+    "java_proto_library",
+    "proto_library",
+]
+
 def _set_diff(first, second):
     """Returns all items in `first` that are not in `second`"""
 
@@ -157,7 +165,23 @@ def _extract_from(gathered, maven_info, dep, is_export_dep):
 
 def _has_maven_deps_impl(target, ctx):
     if not JavaInfo in target:
-        return [_EMPTY_INFO]
+        # A `proto_library` used as an `exclusions` key has no `JavaInfo`, since only
+        # `java_proto_library`'s aspect adds one. Its coordinates still identify it.
+        coordinates = read_coordinates(ctx.rule.attr.tags)
+        if not coordinates:
+            return [_EMPTY_INFO]
+        return [MavenInfo(
+            coordinates = coordinates,
+            maven_deps = depset(),
+            as_maven_dep = depset([coordinates]),
+            maven_export_deps = depset(),
+            exclusions = read_exclusions(ctx.rule.attr.tags),
+            all_infos = depset(),
+            artifact_infos = depset(),
+            dep_infos = depset(),
+            label_to_javainfo = {},
+            transitive_exports = depset(),
+        )]
 
     # Check the stop tags first to let us exit quickly.
     # When MavenInfo is set, _extract_from will add the dep to the dep_infos list, propagating
@@ -183,17 +207,19 @@ def _has_maven_deps_impl(target, ctx):
         label_to_javainfo = {target.label: target[JavaInfo]},
     )
 
+    deps_are_exported = ctx.rule.kind in _DEPS_ARE_EXPORTED_KINDS
     for attr in _ASPECT_ATTRS:
+        is_export_dep = attr == "exports" or (attr == "deps" and deps_are_exported)
         for dep in getattr(ctx.rule.attr, attr, []):
             if MavenHintInfo in dep:
                 for info in dep[MavenHintInfo].maven_infos.to_list():
-                    _extract_from(gathered, info, None, attr == "exports")
+                    _extract_from(gathered, info, None, is_export_dep)
 
             if not MavenInfo in dep:
                 continue
 
             info = dep[MavenInfo]
-            _extract_from(gathered, info, dep, attr == "exports")
+            _extract_from(gathered, info, dep, is_export_dep)
 
     all_infos = gathered.all_infos
     artifact_infos = gathered.artifact_infos
@@ -201,7 +227,12 @@ def _has_maven_deps_impl(target, ctx):
     dep_infos = gathered.dep_infos
     label_to_javainfo = gathered.label_to_javainfo
     maven_deps = depset(transitive = [i.as_maven_dep for i in all_infos])
-    maven_export_deps = depset(transitive = [i.as_maven_dep for i in gathered.export_deps])
+
+    # Targets without coordinates are bundled, so only their exports are exported.
+    maven_export_deps = depset(transitive = [
+        i.as_maven_dep if i.coordinates else i.maven_export_deps
+        for i in gathered.export_deps
+    ])
 
     transitive_exports_from_exports = depset()
     if hasattr(ctx.rule.attr, "exports"):
@@ -231,4 +262,8 @@ def _has_maven_deps_impl(target, ctx):
 has_maven_deps = aspect(
     _has_maven_deps_impl,
     attr_aspects = _ASPECT_ATTRS,
+    # A `proto_library` only has a `JavaInfo` from `java_proto_library`'s aspect.
+    # Seeing it lets a proto's `maven_coordinates` tag make it a dependency rather
+    # than bundling its generated classes into every artifact that uses it.
+    required_aspect_providers = [[JavaInfo]],
 )

@@ -22,12 +22,6 @@ bazel_dep(name = "aspect_bazel_lib", version = "2.20.0", dev_dependency = True)
 bazel_dep(name = "protobuf", version = "33.4", dev_dependency = True)
 bazel_dep(name = "stardoc", version = "0.7.2", dev_dependency = True, repo_name = "io_bazel_stardoc")
 
-# Use compatibility_proxy for Bazel 7 compatibility with rules_java 9.x
-# For Bazel 8+, this uses rules_java implementations
-# For Bazel 7, this falls back to native Java rules
-compat_proxy = use_extension("@rules_java//java:rules_java_deps.bzl", "compatibility_proxy")
-use_repo(compat_proxy, "compatibility_proxy")
-
 maven = use_extension(":extensions.bzl", "maven")
 
 _MAVEN_VERSION = "3.9.10"

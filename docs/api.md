@@ -50,14 +50,16 @@ load("@rules_jvm_external//:defs.bzl", "java_export")
 
 java_export(<a href="#java_export-name">name</a>, <a href="#java_export-maven_coordinates">maven_coordinates</a>, <a href="#java_export-manifest_entries">manifest_entries</a>, <a href="#java_export-deploy_env">deploy_env</a>, <a href="#java_export-excluded_workspaces">excluded_workspaces</a>, <a href="#java_export-exclusions">exclusions</a>,
             <a href="#java_export-pom_template">pom_template</a>, <a href="#java_export-allowed_duplicate_names">allowed_duplicate_names</a>, <a href="#java_export-visibility">visibility</a>, <a href="#java_export-tags">tags</a>, <a href="#java_export-testonly">testonly</a>, <a href="#java_export-classifier_artifacts">classifier_artifacts</a>,
-            <a href="#java_export-publish_maven_metadata">publish_maven_metadata</a>, <a href="#java_export-kwargs">kwargs</a>)
+            <a href="#java_export-publish_maven_metadata">publish_maven_metadata</a>, <a href="#java_export-gradle_metadata">gradle_metadata</a>, <a href="#java_export-kwargs">kwargs</a>)
 </pre>
 
 Extends `java_library` to allow maven artifacts to be uploaded.
 
 This macro can be used as a drop-in replacement for `java_library`, but
 also generates an implicit `name.publish` target that can be run to publish
-maven artifacts derived from this macro to a maven repository. The publish
+maven artifacts derived from this macro to a maven repository. An export
+whose `maven_coordinates` have a classifier has no `name.publish`: the
+export that lists it in `classifier_artifacts` publishes it. The publish
 rule understands the following variables (declared using `--define` when
 using `bazel run`, or as environment variables in ALL_CAPS form):
 
@@ -114,6 +116,7 @@ Generated rules:
 | <a id="java_export-testonly"></a>testonly |  <p align="center"> - </p>   |  `None` |
 | <a id="java_export-classifier_artifacts"></a>classifier_artifacts |  A dict of classifier -> artifact of additional artifacts to publish to Maven.   |  `{}` |
 | <a id="java_export-publish_maven_metadata"></a>publish_maven_metadata |  Whether to publish a maven-metadata.xml to remote repository. Some repositories (like AWS CodeArtifact) require the client to publish this file. It is disabled by default.   |  `False` |
+| <a id="java_export-gradle_metadata"></a>gradle_metadata |  Whether to also publish Gradle module metadata, so Gradle consumers can use `testFixtures(...)`. The `sources`, `javadoc` and `test-fixtures` classifier artifacts become Gradle variants. `test-fixtures` must be another `java_export`'s `-maven-artifact` target.   |  `False` |
 | <a id="java_export-kwargs"></a>kwargs |  <p align="center"> - </p>   |  none |
 
 
