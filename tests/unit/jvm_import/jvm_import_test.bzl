@@ -18,6 +18,7 @@ This module contains a test suite for testing jvm_import
 
 load("@bazel_skylib//lib:unittest.bzl", "analysistest", "asserts")
 load("@package_metadata//providers:package_metadata_info.bzl", "PackageMetadataInfo")
+load("@rules_java//java/common:java_info.bzl", "JavaInfo")
 load("@rules_license//rules:gather_metadata.bzl", "gather_metadata_info")
 load("@rules_license//rules:providers.bzl", "PackageInfo")
 load("@rules_license//rules_gathering:gathering_providers.bzl", "TransitiveMetadataInfo")
@@ -144,16 +145,15 @@ def _jvm_import_uses_execution_platform_java_runtime_impl(ctx):
     env = analysistest.begin(ctx)
 
     actions = analysistest.target_actions(env)
-    for mnemonic in ["StampJarManifest", "CreateCompileJar"]:
-        matching_actions = [action for action in actions if action.mnemonic == mnemonic]
-        asserts.equals(env, 1, len(matching_actions))
+    matching_actions = [action for action in actions if action.mnemonic == "CreateCompileJar"]
+    asserts.equals(env, 1, len(matching_actions))
 
-        argv = matching_actions[0].argv
-        asserts.true(env, "remotejdk11_" in argv[0], "Expected %s to use the execution-platform Java runtime, got %s" % (mnemonic, argv[0]))
-        asserts.true(env, "-jar" in argv)
-        asserts.equals(env, "C.UTF-8", matching_actions[0].env.get("LC_CTYPE"))
-        deploy_jar_args = [arg for arg in argv if arg.endswith("AddJarManifestEntry_deploy.jar")]
-        asserts.equals(env, 1, len(deploy_jar_args))
+    argv = matching_actions[0].argv
+    asserts.true(env, "remotejdk11_" in argv[0], "Expected CreateCompileJar to use the execution-platform Java runtime, got %s" % argv[0])
+    asserts.true(env, "-jar" in argv)
+    asserts.equals(env, "C.UTF-8", matching_actions[0].env.get("LC_CTYPE"))
+    deploy_jar_args = [arg for arg in argv if arg.endswith("AddJarManifestEntry_deploy.jar")]
+    asserts.equals(env, 1, len(deploy_jar_args))
 
     return analysistest.end(env)
 
@@ -163,6 +163,29 @@ jvm_import_uses_execution_platform_java_runtime_test = analysistest.make(
         "//command_line_option:platforms": "@@//tests/unit/jvm_import:android_s390x_target_platform",
         "//command_line_option:tool_java_runtime_version": "remotejdk_11",
     },
+)
+
+def _jvm_import_stamps_only_the_compile_jar_impl(ctx):
+    env = analysistest.begin(ctx)
+
+    target = analysistest.target_under_test(env)
+    actions = analysistest.target_actions(env)
+    asserts.equals(env, ["CreateCompileJar"], [action.mnemonic for action in actions])
+
+    java_output = target[JavaInfo].java_outputs[0]
+    asserts.equals(env, [java_output.compile_jar], actions[0].outputs.to_list())
+    target_label_entries = [arg for arg in actions[0].argv if arg.startswith("Target-Label:")]
+    asserts.equals(env, 1, len(target_label_entries))
+    asserts.true(env, target_label_entries[0].endswith("//:" + target.label.name))
+
+    # The runtime jar is the downloaded jar, not a stamped copy.
+    asserts.true(env, java_output.class_jar in actions[0].inputs.to_list())
+    asserts.equals(env, [java_output.class_jar], target[DefaultInfo].files.to_list())
+
+    return analysistest.end(env)
+
+jvm_import_stamps_only_the_compile_jar_test = analysistest.make(
+    _jvm_import_stamps_only_the_compile_jar_impl,
 )
 
 def _does_non_jvm_import_target_carry_metadata(ctx):
@@ -207,6 +230,10 @@ def jvm_import_test_suite(name):
         name = "jvm_import_uses_execution_platform_java_runtime_test",
         target_under_test = "@jvm_import_test//:com_google_code_findbugs_jsr305_3_0_2",
     )
+    jvm_import_stamps_only_the_compile_jar_test(
+        name = "jvm_import_stamps_only_the_compile_jar_test",
+        target_under_test = "@jvm_import_test//:com_google_code_findbugs_jsr305",
+    )
 
     # TODO: restore once https://github.com/bazelbuild/rules_license/issues/154 is resolved
     #    does_non_jvm_import_target_carry_metadata_test(
@@ -218,6 +245,7 @@ def jvm_import_test_suite(name):
         name = name,
         tests = [
             ":does_jvm_import_have_tags_test",
+            ":jvm_import_stamps_only_the_compile_jar_test",
             ":jvm_import_uses_execution_platform_java_runtime_test",
         ],
     )
