@@ -27,7 +27,9 @@ def java_export(
 
     This macro can be used as a drop-in replacement for `java_library`, but
     also generates an implicit `name.publish` target that can be run to publish
-    maven artifacts derived from this macro to a maven repository. The publish
+    maven artifacts derived from this macro to a maven repository. An export
+    whose `maven_coordinates` have a classifier has no `name.publish`: the
+    export that lists it in `classifier_artifacts` publishes it. The publish
     rule understands the following variables (declared using `--define` when
     using `bazel run`, or as environment variables in ALL_CAPS form):
 
@@ -381,19 +383,21 @@ def maven_export(
             testonly = testonly,
         )
 
-    maven_publish(
-        name = "%s.publish" % name,
-        coordinates = maven_coordinates,
-        pom = "%s-pom" % name,
-        artifact = artifact,
-        classifier_artifacts = {v: k for (k, v) in classifier_artifacts.items() if v},
-        gradle_module = (":%s-gradle-module" % name) if gradle_metadata else None,
-        visibility = visibility,
-        tags = tags,
-        testonly = testonly,
-        toolchains = toolchains,
-        publish_maven_metadata = publish_maven_metadata,
-    )
+    # The export that lists a classifier artifact in classifier_artifacts publishes it.
+    if not parse.parse_maven_coordinate(maven_coordinates).get("classifier"):
+        maven_publish(
+            name = "%s.publish" % name,
+            coordinates = maven_coordinates,
+            pom = "%s-pom" % name,
+            artifact = artifact,
+            classifier_artifacts = {v: k for (k, v) in classifier_artifacts.items() if v},
+            gradle_module = (":%s-gradle-module" % name) if gradle_metadata else None,
+            visibility = visibility,
+            tags = tags,
+            testonly = testonly,
+            toolchains = toolchains,
+            publish_maven_metadata = publish_maven_metadata,
+        )
 
     # We may want to aggregate several `java_export` targets into a single Maven BOM POM
     # https://maven.apache.org/guides/introduction/introduction-to-dependency-mechanism.html#bill-of-materials-bom-poms
