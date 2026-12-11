@@ -92,9 +92,16 @@ public class ResolutionRequest {
     Objects.requireNonNull(coordinates, "Maven coordinates");
 
     Coordinates coords = new Coordinates(coordinates);
+    // An extension named in the coordinate string is an explicit packaging declaration,
+    // including an explicit "jar" that overrides packaging published in the POM.
+    String[] parts = coordinates.split(":");
+    boolean packagingExplicit = parts.length >= 4 && !parts[2].isEmpty();
     Artifact artifact =
         new Artifact(
-            coords, Stream.of(exclusions).map(Coordinates::new).collect(Collectors.toSet()));
+            coords,
+            Stream.of(exclusions).map(Coordinates::new).collect(Collectors.toSet()),
+            /* forceVersion= */ false,
+            packagingExplicit);
 
     return addArtifact(artifact);
   }
