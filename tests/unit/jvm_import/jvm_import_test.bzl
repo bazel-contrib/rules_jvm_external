@@ -18,9 +18,11 @@ This module contains a test suite for testing jvm_import
 
 load("@bazel_skylib//lib:unittest.bzl", "analysistest", "asserts")
 load("@package_metadata//providers:package_metadata_info.bzl", "PackageMetadataInfo")
+load("@rules_java//java/common:java_info.bzl", "JavaInfo")
 load("@rules_license//rules:gather_metadata.bzl", "gather_metadata_info")
 load("@rules_license//rules:providers.bzl", "PackageInfo")
 load("@rules_license//rules_gathering:gathering_providers.bzl", "TransitiveMetadataInfo")
+load("//private/rules:has_maven_deps.bzl", "MavenInfo", "has_maven_deps")
 
 TagsInfo = provider(
     doc = "Provider to propagate jvm_import's tags for testing purposes",
@@ -187,6 +189,77 @@ does_non_jvm_import_target_carry_metadata_test = analysistest.make(
     },
 )
 
+def _cyclic_jvm_import_providers_and_actions_impl(ctx):
+    env = analysistest.begin(ctx)
+    target = analysistest.target_under_test(env)
+
+    default_files = [f.basename for f in target[DefaultInfo].files.to_list()]
+    asserts.equals(env, ["processed_libcyclic_alpha_jar.jar"], default_files)
+
+    java_info = target[JavaInfo]
+    direct_compile_jars = [f.basename for f in java_info.compile_jars.to_list()]
+    asserts.equals(env, ["header_libcyclic_alpha_jar.jar"], direct_compile_jars)
+
+    source_jars = [f.basename for f in java_info.source_jars]
+    asserts.equals(env, ["libcyclic_alpha_jar-src.jar"], source_jars)
+
+    transitive_compile_jars = [f.basename for f in java_info.transitive_compile_time_jars.to_list()]
+    asserts.true(env, "header_libcyclic_alpha_jar.jar" in transitive_compile_jars)
+    asserts.true(env, "header_libcyclic_beta_jar.jar" in transitive_compile_jars)
+    asserts.true(env, "header_libcyclic_ext_jar.jar" in transitive_compile_jars)
+
+    transitive_runtime_jars = [f.basename for f in java_info.transitive_runtime_jars.to_list()]
+    asserts.true(env, "processed_libcyclic_alpha_jar.jar" in transitive_runtime_jars)
+    asserts.true(env, "processed_libcyclic_beta_jar.jar" in transitive_runtime_jars)
+    asserts.true(env, "processed_libcyclic_ext_jar.jar" in transitive_runtime_jars)
+
+    asserts.true(env, PackageInfo in target)
+    asserts.equals(env, "pkg:maven/com.example/alpha@1.0", target[PackageInfo].purl)
+
+    mnemonics = [action.mnemonic for action in analysistest.target_actions(env)]
+    asserts.false(env, "StampJarManifest" in mnemonics)
+    asserts.false(env, "CreateCompileJar" in mnemonics)
+    asserts.true(env, "JvmImportJdeps" in mnemonics)
+
+    return analysistest.end(env)
+
+cyclic_jvm_import_providers_and_actions_test = analysistest.make(
+    _cyclic_jvm_import_providers_and_actions_impl,
+)
+
+def _cyclic_jvm_import_stamps_canonical_target_label_impl(ctx):
+    env = analysistest.begin(ctx)
+
+    actions = [a for a in analysistest.target_actions(env) if a.mnemonic == "StampJarManifest"]
+    asserts.equals(env, 1, len(actions))
+    target_label_args = [arg for arg in actions[0].argv if arg.startswith("Target-Label:")]
+    asserts.equals(env, 1, len(target_label_args))
+    asserts.true(env, target_label_args[0].endswith("//tests/unit/jvm_import:cyclic_alpha"))
+
+    return analysistest.end(env)
+
+cyclic_jvm_import_stamps_canonical_target_label_test = analysistest.make(
+    _cyclic_jvm_import_stamps_canonical_target_label_impl,
+)
+
+def _cyclic_jvm_import_preserves_maven_coordinates_impl(ctx):
+    env = analysistest.begin(ctx)
+
+    maven_info = ctx.attr.src[MavenInfo]
+    asserts.equals(env, ["com.example:alpha:1.0"], maven_info.as_maven_dep.to_list())
+
+    return analysistest.end(env)
+
+cyclic_jvm_import_preserves_maven_coordinates_test = analysistest.make(
+    _cyclic_jvm_import_preserves_maven_coordinates_impl,
+    attrs = {
+        "src": attr.label(
+            aspects = [has_maven_deps],
+            mandatory = True,
+        ),
+    },
+)
+
 def jvm_import_test_suite(name):
     does_jvm_import_have_tags_test(
         name = "does_jvm_import_have_tags_test",
@@ -207,6 +280,19 @@ def jvm_import_test_suite(name):
         name = "jvm_import_uses_execution_platform_java_runtime_test",
         target_under_test = "@jvm_import_test//:com_google_code_findbugs_jsr305_3_0_2",
     )
+    cyclic_jvm_import_providers_and_actions_test(
+        name = "cyclic_jvm_import_providers_and_actions_test",
+        target_under_test = ":cyclic_alpha",
+    )
+    cyclic_jvm_import_stamps_canonical_target_label_test(
+        name = "cyclic_jvm_import_stamps_canonical_target_label_test",
+        target_under_test = ":_cycle_jar__cyclic_alpha",
+    )
+    cyclic_jvm_import_preserves_maven_coordinates_test(
+        name = "cyclic_jvm_import_preserves_maven_coordinates_test",
+        target_under_test = ":cyclic_alpha",
+        src = ":cyclic_alpha",
+    )
 
     # TODO: restore once https://github.com/bazelbuild/rules_license/issues/154 is resolved
     #    does_non_jvm_import_target_carry_metadata_test(
@@ -219,5 +305,8 @@ def jvm_import_test_suite(name):
         tests = [
             ":does_jvm_import_have_tags_test",
             ":jvm_import_uses_execution_platform_java_runtime_test",
+            ":cyclic_jvm_import_providers_and_actions_test",
+            ":cyclic_jvm_import_stamps_canonical_target_label_test",
+            ":cyclic_jvm_import_preserves_maven_coordinates_test",
         ],
     )
