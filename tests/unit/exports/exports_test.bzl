@@ -38,11 +38,11 @@ def _manifest_entries_test_impl(ctx):
     binary_merges = [action for action in merges if any([output.basename == "amended_with_manifest.jar" for output in action.outputs.to_list()])]
     asserts.equals(env, 1, len(binary_merges))
     if binary_merges:
-        asserts.true(env, "--manifest-entry" in binary_merges[0].argv)
-        asserts.true(env, "Version:1.0" in binary_merges[0].argv)
+        asserts.true(env, json.encode("--manifest-entry") in binary_merges[0].argv)
+        asserts.true(env, json.encode("Version:1.0") in binary_merges[0].argv)
     for action in merges:
         if action not in binary_merges:
-            asserts.false(env, "--manifest-entry" in action.argv)
+            asserts.false(env, json.encode("--manifest-entry") in action.argv)
     return analysistest.end(env)
 
 manifest_entries_test = analysistest.make(_manifest_entries_test_impl)
