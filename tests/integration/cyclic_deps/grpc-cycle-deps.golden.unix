@@ -1,0 +1,3 @@
+@cyclic_deps_testing//:_cycle__io_grpc_grpc_core
+@cyclic_deps_testing//:_cycle_jar__io_grpc_grpc_core
+@cyclic_deps_testing//:_cycle_jar__io_grpc_grpc_util
