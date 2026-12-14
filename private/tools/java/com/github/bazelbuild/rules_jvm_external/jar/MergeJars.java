@@ -23,6 +23,7 @@ import static java.util.zip.ZipOutputStream.DEFLATED;
 
 import com.github.bazelbuild.rules_jvm_external.ByteStreams;
 import com.github.bazelbuild.rules_jvm_external.zip.StableZipEntry;
+import com.google.gson.Gson;
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
@@ -72,40 +73,52 @@ public class MergeJars {
     Set<Predicate<String>> duplicateAllowList = new HashSet<>(ALWAYS_ALLOW_DUPLICATES);
     DuplicateEntryStrategy onDuplicate = LAST_IN_WINS;
 
-    for (int i = 0; i < args.length; i++) {
-      switch (args[i]) {
+    List<String> arguments = new ArrayList<>(Arrays.asList(args));
+    for (int i = 0; i < arguments.size(); i++) {
+      String argument = arguments.get(i);
+      if (argument.startsWith("@")) {
+        Gson gson = new Gson();
+        List<String> fileArgs =
+            Files.readAllLines(Paths.get(argument.substring(1))).stream()
+                .map(line -> gson.fromJson(line, String.class))
+                .collect(Collectors.toList());
+        arguments.remove(i);
+        arguments.addAll(i, fileArgs);
+        i--;
+        continue;
+      }
+      switch (argument) {
         case "--compression":
         case "--normalize":
           // ignore
           break;
 
         case "--allow-duplicate":
-          duplicateAllowList.add(Pattern.compile(args[++i]).asPredicate());
+          duplicateAllowList.add(Pattern.compile(arguments.get(++i)).asPredicate());
           break;
 
         case "--duplicates":
-          onDuplicate = DuplicateEntryStrategy.fromShortName(args[++i]);
+          onDuplicate = DuplicateEntryStrategy.fromShortName(arguments.get(++i));
           break;
 
         case "--exclude":
-          excludes.add(isValid(Paths.get(args[++i])));
+          excludes.add(isValid(Paths.get(arguments.get(++i))));
           break;
 
         case "--output":
-          out = Paths.get(args[++i]);
+          out = Paths.get(arguments.get(++i));
           break;
 
         case "--manifest-entry":
-          manifestEntries.add(args[++i]);
+          manifestEntries.add(arguments.get(++i));
           break;
 
         case "--sources":
-          sources.add(isValid(Paths.get(args[++i])));
+          sources.add(isValid(Paths.get(arguments.get(++i))));
           break;
 
         default:
-          throw new IllegalArgumentException(
-              "Unable to parse command line: " + Arrays.toString(args));
+          throw new IllegalArgumentException("Unable to parse command line: " + arguments);
       }
     }
 

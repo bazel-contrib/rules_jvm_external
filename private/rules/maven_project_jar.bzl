@@ -42,15 +42,22 @@ def _strip_toolchain_protobuf_runtime(jar_files, java_toolchain):
         sets.make(transitive_proto_jars),
     ))
 
+def _encode_arg(value):
+    return json.encode(value.path if type(value) == "File" else value)
+
 def _combine_jars(ctx, merge_jars, inputs, excludes, allowed_duplicates, output, manifest_entries = {}):
     args = ctx.actions.args()
-    args.add("--output", output)
-    args.add_all(inputs, before_each = "--sources")
-    args.add_all(excludes, before_each = "--exclude")
-    args.add_all(allowed_duplicates, before_each = "--allow-duplicate")
+    args.use_param_file("@%s", use_always = True)
+    args.set_param_file_format("multiline")
+    args.add(json.encode("--output"))
+    args.add(json.encode(output.path))
+    args.add_all(inputs, before_each = json.encode("--sources"), map_each = _encode_arg)
+    args.add_all(excludes, before_each = json.encode("--exclude"), map_each = _encode_arg)
+    args.add_all(allowed_duplicates, before_each = json.encode("--allow-duplicate"), map_each = _encode_arg)
     args.add_all(
         ["%s:%s" % (k, v) for (k, v) in manifest_entries.items()],
-        before_each = "--manifest-entry",
+        before_each = json.encode("--manifest-entry"),
+        map_each = _encode_arg,
     )
 
     ctx.actions.run(

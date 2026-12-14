@@ -81,6 +81,10 @@ java_binary(
         "//visibility:public",
     ],
     deps = [
+        artifact(
+            "com.google.code.gson:gson",
+            repository_name = "rules_jvm_external_deps",
+        ),
         "//private/tools/java/com/github/bazelbuild/rules_jvm_external",
         "//private/tools/java/com/github/bazelbuild/rules_jvm_external/zip",
     ],

@@ -53,6 +53,68 @@ public class MergeJarsTest {
   @Rule public TemporaryFolder temp = new TemporaryFolder();
 
   @Test
+  public void shouldPreserveLiteralAtPrefixedOptionValues() throws IOException {
+    Path outputJar = temp.newFile("literal.jar").toPath();
+    MergeJars.main(new String[] {"--output", outputJar.toString(), "--allow-duplicate", "@notice"});
+    assertTrue(Files.size(outputJar) > 0);
+  }
+
+  @Test
+  public void shouldPreserveJsonEncodedMultilinePatterns() throws IOException {
+    Path outputJar = temp.newFile("quoted output's.jar").toPath();
+    Path firstJar = temp.newFile("first-pattern.jar").toPath();
+    Path secondJar = temp.newFile("second-pattern.jar").toPath();
+    createJar(firstJar, ImmutableMap.of("foo", "first", "bar", "first"));
+    createJar(secondJar, ImmutableMap.of("foo", "second", "bar", "second"));
+    Path argsFile = temp.newFile("quoted.args").toPath();
+    Files.write(
+        argsFile,
+        List.of(
+            "\"--allow-duplicate\"", "\"(?x)foo\\n|bar\"",
+            "\"--allow-duplicate\"", "\"@notice\"",
+            "\"--allow-duplicate\"", "\"C:\\\\example\\\\.*\""));
+
+    MergeJars.main(
+        new String[] {
+          "--output",
+          outputJar.toString(),
+          "--duplicates",
+          "are-errors",
+          "--sources",
+          firstJar.toString(),
+          "--exclude",
+          secondJar.toString(),
+          "@" + argsFile
+        });
+
+    assertEquals("first", readJar(outputJar).get("foo"));
+    assertEquals("first", readJar(outputJar).get("bar"));
+  }
+
+  @Test
+  public void shouldExpandArgsFilesAlongsideAdditionalFlags() throws IOException {
+    Path inputJar = temp.newFile("input.jar").toPath();
+    createJar(inputJar, ImmutableMap.of("com/example/A.class", "Hello, World!"));
+    Path outputJar = temp.newFile("out.jar").toPath();
+    Path outputArgs = temp.newFile("output.args").toPath();
+    Files.write(outputArgs, List.of("\"--normalize\""));
+    Path sourceArgs = temp.newFile("source.args").toPath();
+    Files.write(sourceArgs, List.of("\"--compression\""));
+
+    MergeJars.main(
+        new String[] {
+          "--output",
+          outputJar.toString(),
+          "@" + outputArgs,
+          "--sources",
+          inputJar.toString(),
+          "@" + sourceArgs
+        });
+
+    assertEquals("Hello, World!", readJar(outputJar).get("com/example/A.class"));
+  }
+
+  @Test
   public void shouldGenerateAnEmptyJarIfNoSourcesAreGiven() throws IOException {
     Path outputJar = temp.newFile("out.jar").toPath();
 
@@ -547,10 +609,7 @@ public class MergeJarsTest {
 
     Path preambledExclude = temp.newFile("preambled-exclude.jar").toPath();
     Files.write(preambledExclude, "#!/bin/sh\nexit 0\n".getBytes(UTF_8));
-    Files.write(
-        preambledExclude,
-        Files.readAllBytes(regularExclude),
-        StandardOpenOption.APPEND);
+    Files.write(preambledExclude, Files.readAllBytes(regularExclude), StandardOpenOption.APPEND);
 
     Path outputJar = temp.newFile("out.jar").toPath();
     MergeJars.main(
