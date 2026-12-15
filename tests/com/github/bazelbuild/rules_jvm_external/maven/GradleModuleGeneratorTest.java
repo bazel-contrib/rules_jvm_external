@@ -7,6 +7,7 @@ import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 import java.io.StringReader;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import org.apache.maven.model.Model;
@@ -103,6 +104,24 @@ public class GradleModuleGeneratorTest {
             .getAsJsonObject()
             .get("name")
             .getAsString());
+  }
+
+  @Test
+  public void checksumsAreLowercaseHexOfTheFileDigests() throws Exception {
+    Path jar = Files.createTempFile("lib", ".jar");
+    Files.write(jar, "rules_jvm_external\n".getBytes(StandardCharsets.UTF_8));
+
+    JsonObject module =
+        JsonParser.parseString(
+                GradleModuleGenerator.moduleJson(
+                    "com.example:lib:1.0.0", pom(""), jar, null, null, null, null))
+            .getAsJsonObject();
+
+    JsonObject file =
+        module.getAsJsonArray("variants").get(0).getAsJsonObject().getAsJsonArray("files").get(0).getAsJsonObject();
+    assertEquals(
+        "51566d93f845be4989353069a868d7137b96d2d4db4f2dc1f00781ad5246f830",
+        file.get("sha256").getAsString());
   }
 
   private static JsonObject generate(Model pom, Model fixturesPom) throws Exception {
