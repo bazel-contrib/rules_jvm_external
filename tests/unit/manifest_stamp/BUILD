@@ -1,20 +1,36 @@
 load("@aspect_bazel_lib//lib:diff_test.bzl", "diff_test")
 load("@bazel_skylib//rules:build_test.bzl", "build_test")
+load(":compile_jar.bzl", "compile_jar")
+
+# Test jar that does not have a META-INF/MANIFEST.MF file doesn't error when stamped
+compile_jar(
+    name = "javax_inject_compile_jar",
+    dep = "@manifest_stamp_testing//:javax_inject_javax_inject",
+)
+
+# Test jar that has duplicate entries in the jar doesn't error when stamped
+compile_jar(
+    name = "beam_compile_jar",
+    dep = "@manifest_stamp_testing//:org_apache_beam_beam_sdks_java_core",
+)
 
 build_test(
     name = "artifacts",
     targets = [
-        # Test jar that does not have a META-INF/MANIFEST.MF file doesn't error when stamped
-        "@manifest_stamp_testing//:javax_inject_javax_inject",
-        # Test jar that has duplicate entries in the jar doesn't error when stamped
-        "@manifest_stamp_testing//:org_apache_beam_beam_sdks_java_core",
+        ":beam_compile_jar",
+        ":javax_inject_compile_jar",
     ],
+)
+
+compile_jar(
+    name = "guava_compile_jar",
+    dep = "@manifest_stamp_testing//:com_google_guava_guava",
 )
 
 genrule(
     name = "extract_manifest",
     srcs = [
-        "@manifest_stamp_testing//:com_google_guava_guava",
+        ":guava_compile_jar",
     ],
     outs = [
         "guava_MANIFEST.MF",
@@ -32,10 +48,15 @@ diff_test(
     file2 = "guava_MANIFEST.MF",
 )
 
+compile_jar(
+    name = "bcprov_compile_jar",
+    dep = "@manifest_stamp_testing//:org_bouncycastle_bcprov_jdk15on",
+)
+
 genrule(
     name = "extract_signed_manifest",
     srcs = [
-        "@manifest_stamp_testing//:org_bouncycastle_bcprov_jdk15on",
+        ":bcprov_compile_jar",
     ],
     outs = [
         "signed_MANIFEST.MF",

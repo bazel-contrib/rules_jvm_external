@@ -31,29 +31,15 @@ def _jvm_import_impl(ctx):
     add_jar_manifest_entry = ctx.file._add_jar_manifest_entry
     injar = ctx.file.jar if ctx.attr.jar else ctx.files.jars[0]
 
-    if ctx.attr._stamp_manifest[StampManifestProvider].stamp_enabled:
-        outjar = ctx.actions.declare_file("processed_" + injar.basename, sibling = injar)
-        args = ctx.actions.args()
-        args.add_all(["--source", injar, "--output", outjar])
-        args.add("--manifest-entry", ctx.label, format = "Target-Label:%s")
-        java_args = ctx.actions.args()
-        java_args.add_all(["-jar", add_jar_manifest_entry])
-        ctx.actions.run(
-            executable = java_runtime.java_executable_exec_path,
-            arguments = [java_args, args],
-            inputs = [injar],
-            outputs = [outjar],
-            env = {"LC_CTYPE": "C.UTF-8"},
-            tools = [add_jar_manifest_entry, java_runtime.files],
-            mnemonic = "StampJarManifest",
-            progress_message = "Stamping the manifest of %{label}",
-        )
-    else:
-        outjar = injar
-
     compilejar = ctx.actions.declare_file("header_" + injar.basename, sibling = injar)
     args = ctx.actions.args()
-    args.add_all(["--source", outjar, "--output", compilejar])
+    args.add_all(["--source", injar, "--output", compilejar])
+
+    # Strict deps reads `Target-Label` from the compile jar to name the target
+    # to add in its error and `buildozer` command. The runtime jar is left as
+    # downloaded, like `java_import` does.
+    if ctx.attr._stamp_manifest[StampManifestProvider].stamp_enabled:
+        args.add("--manifest-entry", ctx.label, format = "Target-Label:%s")
 
     # We need to remove the `Class-Path` entry since bazel 4.0.0 forces `javac`
     # to run `-Xlint:path` no matter what other flags are passed. Bazel
@@ -71,7 +57,7 @@ def _jvm_import_impl(ctx):
     ctx.actions.run(
         executable = java_runtime.java_executable_exec_path,
         arguments = [java_args, args],
-        inputs = [outjar],
+        inputs = [injar],
         outputs = [compilejar],
         env = {"LC_CTYPE": "C.UTF-8"},
         tools = [add_jar_manifest_entry, java_runtime.files],
@@ -145,11 +131,11 @@ def _jvm_import_impl(ctx):
 
     return [
         DefaultInfo(
-            files = depset([outjar]),
+            files = depset([injar]),
         ),
         JavaInfo(
             compile_jar = compilejar,
-            output_jar = outjar,
+            output_jar = injar,
             source_jar = ctx.file.srcjar,
             deps = deps,
             neverlink = ctx.attr.neverlink,
