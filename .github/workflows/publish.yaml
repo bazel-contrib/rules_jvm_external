@@ -6,11 +6,18 @@ on:
       tag_name:
         required: true
         type: string
+      templates_ref:
+        required: false
+        type: string
   workflow_dispatch:
     inputs:
       tag_name:
         description: "git tag being released (e.g. 7.1)"
         required: true
+        type: string
+      templates_ref:
+        description: "git ref to read .bcr templates from instead of the tag, e.g. to republish after a template fix"
+        required: false
         type: string
 
 jobs:
@@ -22,6 +29,7 @@ jobs:
       attestations: write
     with:
       tag_name: ${{ inputs.tag_name }}
+      templates_ref: ${{ inputs.templates_ref }}
       registry_fork: bazel-contrib/bazel-central-registry
       tag_prefix: ""
       draft: false
