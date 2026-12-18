@@ -1,5 +1,5 @@
 load("@bazel_skylib//lib:unittest.bzl", "asserts", "unittest")
-load("//private/lib:coordinates.bzl", "unpack_coordinates")
+load("//private/lib:coordinates.bzl", "to_purl", "unpack_coordinates")
 
 def _group_and_artifact_impl(ctx):
     env = unittest.begin(ctx)
@@ -136,6 +136,32 @@ def _unusual_version_format_impl(ctx):
 
 unusual_version_format_test = unittest.make(_unusual_version_format_impl)
 
+def _purl_impl(ctx):
+    env = unittest.begin(ctx)
+
+    asserts.equals(env, "pkg:maven/group/artifact@1.2.3", to_purl("group:artifact:1.2.3", None))
+    asserts.equals(
+        env,
+        "pkg:maven/group/artifact@1.2.3",
+        to_purl("group:artifact:1.2.3", "https://repo1.maven.org"),
+    )
+    asserts.equals(
+        env,
+        "pkg:maven/group/artifact@1.2.3?classifier=sources&type=zip",
+        to_purl("group:artifact:zip:sources:1.2.3", None),
+    )
+
+    # Qualifier values are percent-encoded.
+    asserts.equals(
+        env,
+        "pkg:maven/group/artifact@1.2.3?repository=https:%2F%2Fexample.com%2Fmaven",
+        to_purl("group:artifact:1.2.3", "https://example.com/maven"),
+    )
+
+    return unittest.end(env)
+
+purl_test = unittest.make(_purl_impl)
+
 def coordinates_test_suite():
     unittest.suite(
         "coordinates_tests",
@@ -148,4 +174,5 @@ def coordinates_test_suite():
         gradle_format_with_type_but_no_classifier_test,
         multiple_formats_test,
         unusual_version_format_test,
+        purl_test,
     )
