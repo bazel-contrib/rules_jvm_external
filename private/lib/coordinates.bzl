@@ -1,3 +1,5 @@
+load("@package_metadata//purl:purl.bzl", "purl")
+
 SUPPORTED_PACKAGING_TYPES = [
     "aar",
     "bundle",
@@ -169,25 +171,18 @@ _DEFAULT_PURL_REPOS = [
 ]
 
 def to_purl(coords, repository):
-    to_return = "pkg:maven/"
-
     unpacked = unpack_coordinates(coords)
-    to_return += "{group}/{artifact}@{version}".format(
-        artifact = unpacked.artifact,
-        group = unpacked.group,
-        version = unpacked.version,
-    )
 
-    suffix = []
+    # The builder percent-encodes each component as the purl specification requires
+    # (https://github.com/package-url/purl-spec/blob/main/docs/specification/how-to-build.md);
+    # the repository URL in particular contains characters that must not appear raw in a qualifier.
+    builder = purl.builder().type("maven").namespace(unpacked.group).name(unpacked.artifact).version(unpacked.version)
     if unpacked.classifier:
-        suffix.append("classifier=" + unpacked.classifier)
+        builder = builder.add_qualifier("classifier", unpacked.classifier)
     if unpacked.packaging and "jar" != unpacked.packaging:
-        suffix.append("type=" + unpacked.packaging)
+        builder = builder.add_qualifier("type", unpacked.packaging)
     if repository and repository not in _DEFAULT_PURL_REPOS:
         # Default repository name is pulled from https://github.com/package-url/purl-spec/blob/master/PURL-TYPES.rst
-        suffix.append("repository=" + repository)
+        builder = builder.add_qualifier("repository", repository)
 
-    if len(suffix):
-        to_return += "?" + "&".join(suffix)
-
-    return to_return
+    return builder.build()
