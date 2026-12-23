@@ -14,7 +14,25 @@ load("//private/lib:coordinates.bzl", "to_external_form", "to_purl", "unpack_coo
 load("//private/lib:urls.bzl", "scheme_and_host")
 load("//settings:stamp_manifest.bzl", "StampManifestProvider")
 
-def _jvm_import_impl(ctx):
+def _manifest_target_label(ctx):
+    if ctx.attr.canonical_name:
+        return str(ctx.label).rsplit(":", 1)[0] + ":" + ctx.attr.canonical_name
+    return ctx.label
+
+def _resolve_imported_jars(ctx, java_runtime):
+    if ctx.attr.raw_import:
+        if ctx.attr.jar or ctx.attr.jars:
+            fail("Specify either `jar` or `raw_import`, not both.")
+        raw_outputs = ctx.attr.raw_import[JavaInfo].java_outputs
+        if len(raw_outputs) != 1:
+            fail("Expected `raw_import` to provide exactly one Java output, got %d." % len(raw_outputs))
+        raw_output = raw_outputs[0]
+        source_jars = []
+        if raw_output.source_jars:
+            source_jars = raw_output.source_jars.to_list() if type(raw_output.source_jars) == "depset" else list(raw_output.source_jars)
+        srcjar = source_jars[0] if source_jars else ctx.file.srcjar
+        return raw_output.class_jar, raw_output.compile_jar, srcjar
+
     if not ctx.attr.jar and not ctx.attr.jars:
         fail("The `jar` attribute is mandatory.")
 
@@ -27,7 +45,6 @@ def _jvm_import_impl(ctx):
     if not ctx.attr.jar:
         print(ctx.attr.name, "The `jars` attribute is deprecated and will be removed in `rules_jvm_external` 7.0. Please use the `jar` attribute instead.")
 
-    java_runtime = ctx.attr._java_runtime[java_common.JavaRuntimeInfo]
     add_jar_manifest_entry = ctx.file._add_jar_manifest_entry
     injar = ctx.file.jar if ctx.attr.jar else ctx.files.jars[0]
 
@@ -35,7 +52,7 @@ def _jvm_import_impl(ctx):
         outjar = ctx.actions.declare_file("processed_" + injar.basename, sibling = injar)
         args = ctx.actions.args()
         args.add_all(["--source", injar, "--output", outjar])
-        args.add("--manifest-entry", ctx.label, format = "Target-Label:%s")
+        args.add("--manifest-entry", _manifest_target_label(ctx), format = "Target-Label:%s")
         java_args = ctx.actions.args()
         java_args.add_all(["-jar", add_jar_manifest_entry])
         ctx.actions.run(
@@ -79,6 +96,44 @@ def _jvm_import_impl(ctx):
         progress_message = "Creating compile jar for %{label}",
     )
 
+    return outjar, compilejar, ctx.file.srcjar
+
+def _write_compile_jdeps(ctx, java_runtime, deps):
+    if not deps:
+        return None
+
+    # Scoped to the rule to not collide with the `lib<name>.jdeps` output
+    # of a `java_library` in the same package.
+    compile_jdeps = ctx.actions.declare_file("_jvm_import/%s.jdeps" % ctx.label.name)
+    jdeps_args = ctx.actions.args()
+
+    # Imports with large dependency trees exceed the command line length
+    # limit on Windows.
+    jdeps_args.use_param_file("@%s", use_always = True)
+    jdeps_args.set_param_file_format("multiline")
+    jdeps_args.add_all(["--output", compile_jdeps])
+    jdeps_args.add("--label", ctx.label)
+    jdeps_args.add_all(
+        depset(transitive = [dep.transitive_compile_time_jars for dep in deps]),
+        before_each = "--dependency",
+    )
+    java_args = ctx.actions.args()
+    java_args.add_all(["-jar", ctx.file._write_jdeps])
+    ctx.actions.run(
+        executable = java_runtime.java_executable_exec_path,
+        arguments = [java_args, jdeps_args],
+        outputs = [compile_jdeps],
+        env = {"LC_CTYPE": "C.UTF-8"},
+        tools = [ctx.file._write_jdeps, java_runtime.files],
+        mnemonic = "JvmImportJdeps",
+        progress_message = "Writing compile-time dependencies of %{label}",
+    )
+    return compile_jdeps
+
+def _jvm_import_impl(ctx):
+    java_runtime = ctx.attr._java_runtime[java_common.JavaRuntimeInfo]
+    outjar, compilejar, srcjar = _resolve_imported_jars(ctx, java_runtime)
+
     additional_providers = []
     if ctx.attr.maven_coordinates:
         unpacked = unpack_coordinates(ctx.attr.maven_coordinates)
@@ -114,34 +169,7 @@ def _jvm_import_impl(ctx):
     # whole closure on the reduced classpath, even the jars that are not needed
     # to compile against it. Narrowing it down would require inspecting the
     # class files of the jar and its dependencies.
-    compile_jdeps = None
-    if deps:
-        # Scoped to the rule to not collide with the `lib<name>.jdeps` output
-        # of a `java_library` in the same package.
-        compile_jdeps = ctx.actions.declare_file("_jvm_import/%s.jdeps" % ctx.label.name)
-        jdeps_args = ctx.actions.args()
-
-        # Imports with large dependency trees exceed the command line length
-        # limit on Windows.
-        jdeps_args.use_param_file("@%s", use_always = True)
-        jdeps_args.set_param_file_format("multiline")
-        jdeps_args.add_all(["--output", compile_jdeps])
-        jdeps_args.add("--label", ctx.label)
-        jdeps_args.add_all(
-            depset(transitive = [dep.transitive_compile_time_jars for dep in deps]),
-            before_each = "--dependency",
-        )
-        java_args = ctx.actions.args()
-        java_args.add_all(["-jar", ctx.file._write_jdeps])
-        ctx.actions.run(
-            executable = java_runtime.java_executable_exec_path,
-            arguments = [java_args, jdeps_args],
-            outputs = [compile_jdeps],
-            env = {"LC_CTYPE": "C.UTF-8"},
-            tools = [ctx.file._write_jdeps, java_runtime.files],
-            mnemonic = "JvmImportJdeps",
-            progress_message = "Writing compile-time dependencies of %{label}",
-        )
+    compile_jdeps = _write_compile_jdeps(ctx, java_runtime, deps)
 
     return [
         DefaultInfo(
@@ -150,7 +178,7 @@ def _jvm_import_impl(ctx):
         JavaInfo(
             compile_jar = compilejar,
             output_jar = outjar,
-            source_jar = ctx.file.srcjar,
+            source_jar = srcjar,
             deps = deps,
             neverlink = ctx.attr.neverlink,
             compile_jdeps = compile_jdeps,
@@ -167,6 +195,13 @@ jvm_import = rule(
         "jar": attr.label(
             allow_single_file = True,
             cfg = "target",
+        ),
+        "raw_import": attr.label(
+            doc = "Internal: reuse an already-processed jvm_import target's jars to break Maven dependency cycles.",
+            providers = [JavaInfo],
+        ),
+        "canonical_name": attr.string(
+            doc = "Internal: target name in the same package to stamp into Target-Label when backing a cyclic public target.",
         ),
         "srcjar": attr.label(
             allow_single_file = True,

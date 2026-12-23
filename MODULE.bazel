@@ -200,6 +200,17 @@ dev_maven.amend_artifact(
     coordinates = "org.slf4j:slf4j-api",
     neverlink = "on",
 )
+
+# https://github.com/bazel-contrib/rules_jvm_external/issues/966
+# io.grpc:grpc-services:1.58.0 pulls in io.grpc:grpc-protobuf (and com.google.protobuf:protobuf-java)
+# alongside the real-world io.grpc:grpc-core:1.58.0 <-> io.grpc:grpc-util:1.58.0 dependency cycle.
+dev_maven.install(
+    name = "cyclic_deps_testing",
+    artifacts = [
+        "io.grpc:grpc-services:1.58.0",
+    ],
+    lock_file = "//tests/custom_maven_install:cyclic_deps_testing_install.json",
+)
 dev_maven.install(
     name = "duplicate_version_error",
     artifacts = [
@@ -1139,6 +1150,7 @@ use_repo(
     "bom_only_pinning",
     "coursier_layering",
     "coursier_pinned_layering",
+    "cyclic_deps_testing",
     "duplicate_version_error",
     "duplicate_version_warning",
     "duplicate_version_warning_same_version",

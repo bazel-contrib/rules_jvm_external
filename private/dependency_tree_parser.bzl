@@ -96,6 +96,255 @@ def _get_maven_url(artifact_urls):
     # Return anything
     return artifact_urls[0]
 
+def _effective_dep_labels(artifact, simple_coord, target_label, exclusions, labels_to_override, skip_json = True):
+    artifact_exclusions = exclusions.get(simple_coord, [])
+    dep_labels = []
+    for dep in artifact.get("deps", []):
+        if skip_json and get_packaging(dep) == "json":
+            continue
+        if _is_excluded_dependency(dep, artifact_exclusions):
+            continue
+        stripped_dep = strip_packaging_and_classifier_and_version(dep)
+        dep_target_label = escape(stripped_dep)
+
+        # If we have matching artifacts with platform classifiers, skip adding this dependency.
+        # See https://github.com/bazelbuild/rules_jvm_external/issues/686
+        if match_group_and_artifact(artifact["coordinates"], dep) and \
+           get_classifier(artifact["coordinates"]) in PLATFORM_CLASSIFIER and \
+           get_classifier(dep) in PLATFORM_CLASSIFIER:
+            continue
+
+        # Coursier returns cyclic dependencies sometimes. Handle self-loops here;
+        # multi-node cycles are collapsed into acyclic SCC targets below.
+        # See https://github.com/bazelbuild/rules_jvm_external/issues/172
+        if dep_target_label == target_label:
+            continue
+
+        if dep_target_label in labels_to_override:
+            dep_labels.append(labels_to_override.get(dep_target_label))
+        else:
+            dep_labels.append(":" + dep_target_label)
+    return _deduplicate_list(dep_labels)
+
+def _strongly_connected_components(nodes, graph):
+    """Iterative Kosaraju SCC finder (Starlark does not support recursion)."""
+    nodes = sorted(nodes)
+    edge_count = 0
+    reverse_graph = {node: [] for node in nodes}
+    for node in nodes:
+        for dep in graph.get(node, []):
+            edge_count += 1
+            reverse_graph[dep].append(node)
+
+    max_stack_steps = (2 * len(nodes)) + edge_count + 1
+    visited = {}
+    order = []
+    for node in nodes:
+        if visited.get(node, False):
+            continue
+        stack = [[node, False]]
+        for _ in range(max_stack_steps):
+            if not stack:
+                break
+            entry = stack.pop()
+            current = entry[0]
+            if entry[1]:
+                order.append(current)
+                continue
+            if visited.get(current, False):
+                continue
+            visited[current] = True
+            stack.append([current, True])
+            for dep in graph.get(current, []):
+                if not visited.get(dep, False):
+                    stack.append([dep, False])
+        if stack:
+            fail("Maven dependency SCC traversal exceeded expected graph size")
+
+    assigned = {}
+    components = []
+    for index in range(len(order)):
+        node = order[len(order) - index - 1]
+        if assigned.get(node, False):
+            continue
+        assigned[node] = True
+        component = []
+        stack = [node]
+        for _ in range(max_stack_steps):
+            if not stack:
+                break
+            current = stack.pop()
+            component.append(current)
+            for pred in reverse_graph.get(current, []):
+                if not assigned.get(pred, False):
+                    assigned[pred] = True
+                    stack.append(pred)
+        if stack:
+            fail("Maven dependency reverse SCC traversal exceeded expected graph size")
+        components.append(sorted(component))
+    return components
+
+def _unique_internal_name(base_name, reserved_names):
+    if base_name not in reserved_names:
+        reserved_names[base_name] = True
+        return base_name
+    for index in range(1, len(reserved_names) + 2):
+        candidate = "%s_%d" % (base_name, index)
+        if candidate not in reserved_names:
+            reserved_names[candidate] = True
+            return candidate
+    fail("Unable to allocate unique internal target name for %s" % base_name)
+
+def _collect_graph_nodes(
+        repository_ctx,
+        dependencies,
+        exclusions,
+        labels_to_override,
+        skip_maven_local_dependencies):
+    seen = {}
+    nodes = {}
+    for artifact in dependencies:
+        artifact_path = artifact["file"]
+        if skip_maven_local_dependencies and is_maven_local_path(artifact_path):
+            continue
+        simple_coord = strip_packaging_and_classifier_and_version(artifact["coordinates"])
+        packaging = get_packaging(artifact["coordinates"])
+        target_label = escape(simple_coord)
+        if target_label in seen:
+            continue
+        if repository_ctx.attr.fetch_sources and get_classifier(artifact["coordinates"]) == "sources":
+            continue
+        seen[target_label] = True
+        if repository_ctx.attr.fetch_javadoc and get_classifier(artifact["coordinates"]) == "javadoc":
+            continue
+        if packaging in ("exe", "json") or target_label in labels_to_override:
+            continue
+
+        if artifact_path != None and packaging != "pom":
+            file_packaging = artifact_path.split(".").pop()
+            deps = _effective_dep_labels(artifact, simple_coord, target_label, exclusions, labels_to_override, skip_json = True)
+            nodes[target_label] = struct(kind = file_packaging, deps = deps, simple_coord = simple_coord)
+        else:
+            deps = _effective_dep_labels(artifact, simple_coord, target_label, exclusions, labels_to_override, skip_json = False)
+            nodes[target_label] = struct(kind = "pom", deps = deps, simple_coord = simple_coord)
+    return nodes
+
+def _build_cycle_info(
+        repository_ctx,
+        dependencies,
+        exclusions,
+        labels_to_override,
+        testonly_artifacts,
+        skip_maven_local_dependencies):
+    nodes = _collect_graph_nodes(
+        repository_ctx,
+        dependencies,
+        exclusions,
+        labels_to_override,
+        skip_maven_local_dependencies,
+    )
+    graph = {}
+    for target_label, node in nodes.items():
+        internal_deps = []
+        for dep in node.deps:
+            if dep.startswith(":"):
+                dep_name = dep[1:]
+                if dep_name in nodes:
+                    internal_deps.append(dep_name)
+        graph[target_label] = internal_deps
+
+    reserved_names = {name: True for name in nodes}
+    cycle_by_member = {}
+    cycle_aggregators = []
+    for component in _strongly_connected_components(nodes.keys(), graph):
+        if len(component) <= 1:
+            continue
+        if not all([nodes[member].kind in ("jar", "pom") for member in component]):
+            continue
+
+        member_set = {member: True for member in component}
+        aggregator_name = _unique_internal_name("_cycle__%s" % component[0], reserved_names)
+        exports = []
+        pom_external_deps = []
+        any_testonly = False
+        for member in component:
+            node = nodes[member]
+            if testonly_artifacts.get(node.simple_coord):
+                any_testonly = True
+            if node.kind == "jar":
+                raw_name = _unique_internal_name("_cycle_jar__%s" % member, reserved_names)
+                exports.append(":" + raw_name)
+                cycle_by_member[member] = struct(
+                    aggregator = aggregator_name,
+                    raw_name = raw_name,
+                    members = member_set,
+                )
+            else:
+                cycle_by_member[member] = struct(
+                    aggregator = aggregator_name,
+                    raw_name = None,
+                    members = member_set,
+                )
+                for dep in node.deps:
+                    if not (dep.startswith(":") and dep[1:] in member_set):
+                        pom_external_deps.append(dep)
+
+        cycle_aggregators.append(struct(
+            name = aggregator_name,
+            exports = _deduplicate_list(exports + pom_external_deps),
+            testonly = any_testonly,
+        ))
+
+    return cycle_by_member, cycle_aggregators
+
+def _emit_cycle_aggregators(cycle_aggregators):
+    declarations = []
+    for aggregator in cycle_aggregators:
+        lines = [
+            "java_library(",
+            "\tname = \"%s\"," % aggregator.name,
+            "\texports = [",
+        ]
+        for dep in aggregator.exports:
+            lines.append("\t\t\"%s\"," % dep)
+        lines.append("\t],")
+        if aggregator.testonly:
+            lines.append("\ttestonly = True,")
+        lines.append("\tvisibility = [\"//visibility:private\"],")
+        lines.append(")")
+        declarations.append("\n".join(lines))
+    return declarations
+
+def _format_jvm_import(
+        name,
+        deps,
+        metadata_lines,
+        visibilities,
+        jar = None,
+        srcjar = None,
+        raw_import = None,
+        canonical_name = None):
+    lines = [
+        "jvm_import(",
+        "\tname = \"%s\"," % name,
+    ]
+    if raw_import:
+        lines.append("\traw_import = \"%s\"," % raw_import)
+    else:
+        lines.append("\tjar = \"%s\"," % jar)
+        if srcjar:
+            lines.append("\tsrcjar = \"%s\"," % srcjar)
+    if canonical_name:
+        lines.append("\tcanonical_name = \"%s\"," % canonical_name)
+    lines.append("\tdeps = [")
+    for dep in deps:
+        lines.append("\t\t\"%s\"," % dep)
+    lines.append("\t],")
+    lines.extend(metadata_lines)
+    lines.append("\tvisibility = [%s]," % (",".join(["\"%s\"" % t for t in visibilities])))
+    lines.append(")")
+    return "\n".join(lines)
+
 def _generate_target(
         repository_ctx,
         jar_versionless_target_labels,
@@ -107,7 +356,8 @@ def _generate_target(
         testonly_artifacts,
         exclusions,
         default_visibilities,
-        artifact):
+        artifact,
+        cycle_info = None):
     to_return = []
     simple_coord = strip_packaging_and_classifier_and_version(artifact["coordinates"])
     target_label = escape(simple_coord)
@@ -177,95 +427,46 @@ copy_file(
             ),
         )
 
-    # 4. Generate the deps attribute with references to other target labels.
-    #
-    # java_import(
-    # 	name = "org_hamcrest_hamcrest_library",
-    # 	jars = ["https/repo1.maven.org/maven2/org/hamcrest/hamcrest-library/1.3/hamcrest-library-1.3.jar"],
-    # 	srcjar = "https/repo1.maven.org/maven2/org/hamcrest/hamcrest-library/1.3/hamcrest-library-1.3-sources.jar",
-    # 	deps = [
-    # 		":org_hamcrest_hamcrest_core",
-    # 	],
-    #
-    if is_dylib:
-        target_import_string.append("\truntime_deps = [")
-    else:
-        target_import_string.append("\tdeps = [")
-
-    # Dedupe dependencies here. Sometimes coursier will return "x.y:z:aar:version" and "x.y:z:version" in the
-    # same list of dependencies.
-    artifact_exclusions = exclusions.get(simple_coord, [])
-    target_import_labels = []
-    for dep in artifact["deps"]:
-        if get_packaging(dep) == "json":
-            continue
-        if _is_excluded_dependency(dep, artifact_exclusions):
-            continue
-        stripped_dep = strip_packaging_and_classifier_and_version(dep)
-        dep_target_label = escape(stripped_dep)
-
-        # If we have matching artifacts with platform classifiers, skip adding this dependency.
-        # See https://github.com/bazelbuild/rules_jvm_external/issues/686
-        if match_group_and_artifact(artifact["coordinates"], dep) and \
-           get_classifier(artifact["coordinates"]) in PLATFORM_CLASSIFIER and \
-           get_classifier(dep) in PLATFORM_CLASSIFIER:
-            continue
-
-        # Coursier returns cyclic dependencies sometimes. Handle it here.
-        # See https://github.com/bazelbuild/rules_jvm_external/issues/172
-        if dep_target_label != target_label:
-            if dep_target_label in labels_to_override:
-                dep_target_label = labels_to_override.get(dep_target_label)
-            else:
-                dep_target_label = ":" + dep_target_label
-            target_import_labels.append("\t\t\"%s\",\n" % dep_target_label)
-    target_import_labels = _deduplicate_list(target_import_labels)
-
-    target_import_string.append("".join(target_import_labels) + "\t],")
+    effective_deps = _effective_dep_labels(
+        artifact,
+        simple_coord,
+        target_label,
+        exclusions,
+        labels_to_override,
+        skip_json = True,
+    )
 
     # 5. Add a tag with the original maven coordinates for use generating pom files
     # For use with this rule https://github.com/google/bazel-common/blob/f1115e0f777f08c3cdb115526c4e663005bec69b/tools/maven/pom_file.bzl#L177
-    #
-    # java_import(
-    # 	name = "org_hamcrest_hamcrest_library",
-    # 	jars = ["https/repo1.maven.org/maven2/org/hamcrest/hamcrest-library/1.3/hamcrest-library-1.3.jar"],
-    # 	srcjar = "https/repo1.maven.org/maven2/org/hamcrest/hamcrest-library/1.3/hamcrest-library-1.3-sources.jar",
-    # 	deps = [
-    # 		":org_hamcrest_hamcrest_core",
-    # 	],
-    #   tags = [
-    #       "maven_coordinates=org.hamcrest:hamcrest.library:1.3"],
-    #       "maven_url=https://repo1.maven.org/maven/org/hamcrest/hamcrest-core/1.3/hamcrest-core-1.3.jar",
-    #   ],
-
     coordinates = artifact.get("maven_coordinates", artifact["coordinates"])
     maven_url = _get_maven_url(artifact["urls"])
 
-    target_import_string.append("\ttags = [")
-    target_import_string.append("\t\t\"maven_coordinates=%s\"," % coordinates)
+    metadata_lines = []
+    metadata_lines.append("\ttags = [")
+    metadata_lines.append("\t\t\"maven_coordinates=%s\"," % coordinates)
     if len(artifact["urls"]):
-        target_import_string.append("\t\t\"maven_url=%s\"," % maven_url)
+        metadata_lines.append("\t\t\"maven_url=%s\"," % maven_url)
         repository_url = _find_repository_url(maven_url, repository_urls)
         if repository_url:
-            target_import_string.append("\t\t\"maven_repository=%s\"," % repository_url)
+            metadata_lines.append("\t\t\"maven_repository=%s\"," % repository_url)
     else:
-        target_import_string.append("\t\t\"maven_url=None\",")
+        metadata_lines.append("\t\t\"maven_url=None\",")
     if neverlink_artifacts.get(simple_coord):
-        target_import_string.append("\t\t\"maven:compile-only\",")
+        metadata_lines.append("\t\t\"maven:compile-only\",")
     if artifact.get("sha256"):
-        target_import_string.append("\t\t\"maven_sha256=%s\"," % artifact["sha256"])
+        metadata_lines.append("\t\t\"maven_sha256=%s\"," % artifact["sha256"])
     if simple_coord in exclusions:
         for exclusion in exclusions[simple_coord]:
-            target_import_string.append("\t\t\"maven_exclusion=%s\"," % exclusion)
-    target_import_string.append("\t],")
+            metadata_lines.append("\t\t\"maven_exclusion=%s\"," % exclusion)
+    metadata_lines.append("\t],")
 
     if packaging == "jar":
-        target_import_string.append("\tmaven_coordinates = \"%s\"," % coordinates)
+        metadata_lines.append("\tmaven_coordinates = \"%s\"," % coordinates)
         if len(artifact["urls"]):
-            target_import_string.append("\tmaven_url = \"%s\"," % maven_url)
+            metadata_lines.append("\tmaven_url = \"%s\"," % maven_url)
 
         package_metadata_name = "%s_package_metadata" % target_label
-        target_import_string.append("\tapplicable_licenses = [\":{}\"],".format(package_metadata_name))
+        metadata_lines.append("\tapplicable_licenses = [\":{}\"],".format(package_metadata_name))
         to_return.append("""
 package_metadata(
     name = {package_metadata_name},
@@ -282,7 +483,7 @@ package_metadata(
 
         package_info_name = "%s_package_info" % target_label
         package_metadata_name = "%s_package_metadata" % target_label
-        target_import_string.append("\tapplicable_licenses = [\n\t\t\":{}\",\n\t\t\":{}\",\n\t],".format(package_info_name, package_metadata_name))
+        metadata_lines.append("\tapplicable_licenses = [\n\t\t\":{}\",\n\t\t\":{}\",\n\t],".format(package_info_name, package_metadata_name))
         to_return.append("""
 package_info(
     name = {name},
@@ -307,61 +508,16 @@ package_metadata(
 
     # 6. If `neverlink` is True in the artifact spec, add the neverlink attribute to make this artifact
     #    available only as a compile time dependency.
-    #
-    # java_import(
-    # 	name = "org_hamcrest_hamcrest_library",
-    # 	jars = ["https/repo1.maven.org/maven2/org/hamcrest/hamcrest-library/1.3/hamcrest-library-1.3.jar"],
-    # 	srcjar = "https/repo1.maven.org/maven2/org/hamcrest/hamcrest-library/1.3/hamcrest-library-1.3-sources.jar",
-    # 	deps = [
-    # 		":org_hamcrest_hamcrest_core",
-    # 	],
-    #   tags = [
-    #       "maven_coordinates=org.hamcrest:hamcrest.library:1.3"],
-    #       "maven_url=https://repo1.maven.org/maven/org/hamcrest/hamcrest-core/1.3/hamcrest-core-1.3.jar",
-    #       "maven:compile-only",
-    #   ],
-    #   neverlink = True,
     if neverlink_artifacts.get(simple_coord):
-        target_import_string.append("\tneverlink = True,")
+        metadata_lines.append("\tneverlink = True,")
 
     # 7. If `testonly` is True in the artifact spec, add the testonly attribute to make this artifact
     #    available only as a test dependency.
-    #
-    # java_import(
-    #   name = "org_hamcrest_hamcrest_library",
-    #   jars = ["https/repo1.maven.org/maven2/org/hamcrest/hamcrest-library/1.3/hamcrest-library-1.3.jar"],
-    #   srcjar = "https/repo1.maven.org/maven2/org/hamcrest/hamcrest-library/1.3/hamcrest-library-1.3-sources.jar",
-    #   deps = [
-    #       ":org_hamcrest_hamcrest_core",
-    #   ],
-    #   tags = [
-    #       "maven_coordinates=org.hamcrest:hamcrest.library:1.3"],
-    #       "maven_url=https://repo1.maven.org/maven/org/hamcrest/hamcrest-core/1.3/hamcrest-core-1.3.jar",
-    #       "maven:compile-only",
-    #   ],
-    #   neverlink = True,
-    #   testonly = True,
     if testonly_artifacts.get(simple_coord):
-        target_import_string.append("\ttestonly = True,")
+        metadata_lines.append("\ttestonly = True,")
 
     # 8. If `strict_visibility` is True in the artifact spec, define public
     #    visibility only for non-transitive dependencies.
-    #
-    # java_import(
-    # 	name = "org_hamcrest_hamcrest_library",
-    # 	jars = ["https/repo1.maven.org/maven2/org/hamcrest/hamcrest-library/1.3/hamcrest-library-1.3.jar"],
-    # 	srcjar = "https/repo1.maven.org/maven2/org/hamcrest/hamcrest-library/1.3/hamcrest-library-1.3-sources.jar",
-    # 	deps = [
-    # 		":org_hamcrest_hamcrest_core",
-    # 	],
-    #   tags = [
-    #       "maven_coordinates=org.hamcrest:hamcrest.library:1.3"],
-    #       "maven_url=https://repo1.maven.org/maven/org/hamcrest/hamcrest-core/1.3/hamcrest-core-1.3.jar",
-    #       "maven:compile-only",
-    #   ],
-    #   neverlink = True,
-    #   testonly = True,
-    #   visibility = ["//visibility:public"],
     target_visibilities = []
     if not repository_ctx.attr.strict_visibility or explicit_artifacts.get(simple_coord):
         target_visibilities.append("//visibility:public")
@@ -370,29 +526,45 @@ package_metadata(
     else:
         target_visibilities.extend(repository_ctx.attr.strict_visibility_value)
 
-    target_import_string.append("\tvisibility = [%s]," % (",".join(["\"%s\"" % t for t in target_visibilities])))
     alias_visibility = "\tvisibility = [%s],\n" % (",".join(["\"%s\"" % t for t in target_visibilities]))
 
-    # 9. Finish the java_import rule.
-    #
-    # java_import(
-    # 	name = "org_hamcrest_hamcrest_library",
-    # 	jars = ["https/repo1.maven.org/maven2/org/hamcrest/hamcrest-library/1.3/hamcrest-library-1.3.jar"],
-    # 	srcjar = "https/repo1.maven.org/maven2/org/hamcrest/hamcrest-library/1.3/hamcrest-library-1.3-sources.jar",
-    # 	deps = [
-    # 		":org_hamcrest_hamcrest_core",
-    # 	],
-    #   tags = [
-    #       "maven_coordinates=org.hamcrest:hamcrest.library:1.3"],
-    #       "maven_url=https://repo1.maven.org/maven/org/hamcrest/hamcrest-core/1.3/hamcrest-core-1.3.jar",
-    #       "maven:compile-only",
-    #   ],
-    #   neverlink = True,
-    #   testonly = True,
-    # )
-    target_import_string.append(")")
-
-    to_return.append("\n".join(target_import_string))
+    # 9. Emit the import rule(s). For JAR artifacts in a dependency cycle, split into a private
+    #    raw jvm_import (holding external deps only) and a public jvm_import that reuses its jars
+    #    via raw_import while depending on the shared cycle aggregator.
+    if cycle_info != None and packaging == "jar":
+        external_deps = [
+            dep
+            for dep in effective_deps
+            if not (dep.startswith(":") and dep[1:] in cycle_info.members)
+        ]
+        srcjar = srcjar_paths[target_label] if (srcjar_paths != None and target_label in srcjar_paths) else None
+        to_return.append(_format_jvm_import(
+            name = cycle_info.raw_name,
+            jar = artifact_path,
+            srcjar = srcjar,
+            canonical_name = target_label,
+            deps = external_deps,
+            metadata_lines = metadata_lines,
+            visibilities = ["//visibility:private"],
+        ))
+        to_return.append(_format_jvm_import(
+            name = target_label,
+            raw_import = ":" + cycle_info.raw_name,
+            deps = [":" + cycle_info.aggregator],
+            metadata_lines = metadata_lines,
+            visibilities = target_visibilities,
+        ))
+    else:
+        if is_dylib:
+            target_import_string.append("\truntime_deps = [")
+        else:
+            target_import_string.append("\tdeps = [")
+        target_import_labels = ["\t\t\"%s\",\n" % dep for dep in effective_deps]
+        target_import_string.append("".join(target_import_labels) + "\t],")
+        target_import_string.extend(metadata_lines)
+        target_import_string.append("\tvisibility = [%s]," % (",".join(["\"%s\"" % t for t in target_visibilities])))
+        target_import_string.append(")")
+        to_return.append("\n".join(target_import_string))
 
     # 10. Create a versionless alias target
     #
@@ -465,6 +637,15 @@ def _generate_imports(repository_ctx, dependencies, explicit_artifacts, neverlin
         visibilities_to_override.update({escape(coord): override_target_visibilities.get(coord)})
 
     default_visibilities = repository_ctx.attr.strict_visibility_value if repository_ctx.attr.strict_visibility else ["//visibility:public"]
+
+    cycle_by_member, cycle_aggregators = _build_cycle_info(
+        repository_ctx,
+        dependencies,
+        exclusions,
+        labels_to_override,
+        testonly_artifacts,
+        skip_maven_local_dependencies,
+    )
 
     # First collect a map of target_label to their srcjar relative paths, and symlink the srcjars if needed.
     # We will use this map later while generating target declaration strings with the "srcjar" attr.
@@ -568,6 +749,7 @@ def _generate_imports(repository_ctx, dependencies, explicit_artifacts, neverlin
                 exclusions,
                 default_visibilities,
                 artifact,
+                cycle_info = cycle_by_member.get(target_label),
             ))
         else:  # artifact_path == None or packaging == "pom":
             # Special case for certain artifacts that only come with a POM file.
@@ -592,22 +774,28 @@ def _generate_imports(repository_ctx, dependencies, explicit_artifacts, neverlin
             target_import_string.append("\tname = \"%s\"," % target_label)
             target_import_string.append("\texports = [")
 
-            target_import_labels = []
-            artifact_exclusions = exclusions.get(simple_coord, [])
-            for dep in artifact.get("deps", []):
-                if _is_excluded_dependency(dep, artifact_exclusions):
-                    continue
-                dep_target_label = escape(strip_packaging_and_classifier_and_version(dep))
+            pom_cycle = cycle_by_member.get(target_label)
+            if pom_cycle != None:
+                target_import_labels = ["\t\t\":%s\",\n" % pom_cycle.aggregator]
+            else:
+                target_import_labels = []
+                artifact_exclusions = exclusions.get(simple_coord, [])
+                for dep in artifact.get("deps", []):
+                    if _is_excluded_dependency(dep, artifact_exclusions):
+                        continue
+                    dep_target_label = escape(strip_packaging_and_classifier_and_version(dep))
 
-                # Coursier returns cyclic dependencies sometimes. Handle it here.
-                # See https://github.com/bazelbuild/rules_jvm_external/issues/172
-                if dep_target_label != target_label:
-                    target_import_labels.append("\t\t\":%s\",\n" % dep_target_label)
-            target_import_labels = _deduplicate_list(target_import_labels)
+                    # Coursier returns cyclic dependencies sometimes. Handle it here.
+                    # See https://github.com/bazelbuild/rules_jvm_external/issues/172
+                    if dep_target_label != target_label:
+                        target_import_labels.append("\t\t\":%s\",\n" % dep_target_label)
+                target_import_labels = _deduplicate_list(target_import_labels)
 
             target_import_string.append("".join(target_import_labels) + "\t],")
             coordinates = artifact.get("maven_coordinates", artifact["coordinates"])
             target_import_string.append("\ttags = [\"maven_coordinates=%s\"]," % coordinates)
+            if testonly_artifacts.get(simple_coord):
+                target_import_string.append("\ttestonly = True,")
 
             alias_visibility = "\tvisibility = %s,\n" % visibility
             target_import_string.append("\tvisibility = %s," % visibility)
@@ -619,6 +807,8 @@ def _generate_imports(repository_ctx, dependencies, explicit_artifacts, neverlin
             versioned_target_alias_label = escape(strip_packaging_and_classifier(artifact["coordinates"]))
             all_imports.append("alias(\n\tname = \"%s\",\n\tactual = \"%s\",\n%s)" %
                                (versioned_target_alias_label, target_label, alias_visibility))
+
+    all_imports.extend(_emit_cycle_aggregators(cycle_aggregators))
 
     return ("\n".join(all_imports), jar_versionless_target_labels)
 

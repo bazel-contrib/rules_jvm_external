@@ -86,4 +86,90 @@ build_test(
     ],
 )
 
+java_library(
+    name = "cyclic_ext_jar",
+    srcs = ["cyclic/Ext.java"],
+)
+
+java_library(
+    name = "cyclic_beta_jar",
+    srcs = ["cyclic/Beta.java"],
+    deps = [":cyclic_ext_jar"],
+)
+
+java_library(
+    name = "cyclic_alpha_jar",
+    srcs = ["cyclic/Alpha.java"],
+    deps = [":cyclic_beta_jar"],
+)
+
+jvm_import(
+    name = "cyclic_ext",
+    jar = ":libcyclic_ext_jar.jar",
+    maven_coordinates = "com.example:ext:1.0",
+    maven_url = "https://repo1.maven.org/maven2/com/example/ext/1.0/ext-1.0.jar",
+    tags = ["maven_coordinates=com.example:ext:1.0"],
+)
+
+jvm_import(
+    name = "_cycle_jar__cyclic_alpha",
+    canonical_name = "cyclic_alpha",
+    jar = ":libcyclic_alpha_jar.jar",
+    maven_coordinates = "com.example:alpha:1.0",
+    maven_url = "https://repo1.maven.org/maven2/com/example/alpha/1.0/alpha-1.0.jar",
+    srcjar = ":libcyclic_alpha_jar-src.jar",
+    tags = ["maven_coordinates=com.example:alpha:1.0"],
+)
+
+jvm_import(
+    name = "_cycle_jar__cyclic_beta",
+    canonical_name = "cyclic_beta",
+    jar = ":libcyclic_beta_jar.jar",
+    maven_coordinates = "com.example:beta:1.0",
+    maven_url = "https://repo1.maven.org/maven2/com/example/beta/1.0/beta-1.0.jar",
+    tags = ["maven_coordinates=com.example:beta:1.0"],
+    deps = [":cyclic_ext"],
+)
+
+java_library(
+    name = "_cycle__cyclic_alpha",
+    exports = [
+        ":_cycle_jar__cyclic_alpha",
+        ":_cycle_jar__cyclic_beta",
+    ],
+)
+
+jvm_import(
+    name = "cyclic_alpha",
+    maven_coordinates = "com.example:alpha:1.0",
+    maven_url = "https://repo1.maven.org/maven2/com/example/alpha/1.0/alpha-1.0.jar",
+    raw_import = ":_cycle_jar__cyclic_alpha",
+    tags = ["maven_coordinates=com.example:alpha:1.0"],
+    deps = [":_cycle__cyclic_alpha"],
+)
+
+jvm_import(
+    name = "cyclic_beta",
+    maven_coordinates = "com.example:beta:1.0",
+    maven_url = "https://repo1.maven.org/maven2/com/example/beta/1.0/beta-1.0.jar",
+    raw_import = ":_cycle_jar__cyclic_beta",
+    tags = ["maven_coordinates=com.example:beta:1.0"],
+    deps = [":_cycle__cyclic_alpha"],
+)
+
+java_library(
+    name = "cyclic_consumer",
+    srcs = ["cyclic/Consumer.java"],
+    deps = [":cyclic_alpha"],
+)
+
+build_test(
+    name = "test_cyclic_jvm_import_builds",
+    targets = [
+        ":cyclic_alpha",
+        ":cyclic_beta",
+        ":cyclic_consumer",
+    ],
+)
+
 jvm_import_test_suite(name = "jvm_import_tests")
