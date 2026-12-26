@@ -655,7 +655,7 @@ def maven_impl(mctx):
         if len(lock_files) > 1:
             fail("There can only be one lock file for the repo %s. Lock files seen were %s" % (
                 repo_name,
-                ", ".join(lock_files),
+                ", ".join([str(lock_file) for lock_file in lock_files]),
             ))
         repos.get(repo_name)["lock_file"] = lock_files[0]
 
