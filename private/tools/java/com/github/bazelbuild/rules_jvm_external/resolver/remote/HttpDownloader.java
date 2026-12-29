@@ -120,7 +120,10 @@ public class HttpDownloader implements AutoCloseable, DownloadService {
     HttpRequest request = startPreparingRequest(uriToGet).GET().build();
 
     try {
-      Path path = Files.createTempFile("resolver", "download");
+      // Keep the file name, since `IndexJar` recognises an AAR by its extension.
+      String uriPath = uriToGet.getPath();
+      String name = uriPath.substring(uriPath.lastIndexOf('/') + 1);
+      Path path = Files.createTempFile("resolver", "-" + name);
 
       HttpResponse<Path> response = makeRequest(request, HttpResponse.BodyHandlers.ofFile(path));
 
