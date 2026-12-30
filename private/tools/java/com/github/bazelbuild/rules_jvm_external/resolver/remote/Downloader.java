@@ -33,7 +33,6 @@ import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.FileAlreadyExistsException;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.nio.file.Paths;
 import java.util.Collection;
 import java.util.LinkedHashSet;
 import java.util.Map;
@@ -100,9 +99,7 @@ public class Downloader {
     }
 
     // Are we dealing with a packaging dep? Download the `pom.xml` and check
-    String originalTarget = coords.toRepoPath();
-    String pomName = String.format("%s-%s.pom", coords.getArtifactId(), coords.getVersion());
-    String pom = Paths.get(originalTarget).getParent().resolve(pomName).toString();
+    String pom = coords.setExtension("pom").setClassifier("").toRepoPath();
 
     DownloadResult pomResult = performDownload(coords, pom);
     if (pomResult == null) {
