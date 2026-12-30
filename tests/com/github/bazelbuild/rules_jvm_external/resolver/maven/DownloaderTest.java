@@ -14,22 +14,29 @@
 
 package com.github.bazelbuild.rules_jvm_external.resolver.maven;
 
+import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 
 import com.github.bazelbuild.rules_jvm_external.Coordinates;
 import com.github.bazelbuild.rules_jvm_external.resolver.MavenRepo;
+import com.github.bazelbuild.rules_jvm_external.resolver.PathHandler;
 import com.github.bazelbuild.rules_jvm_external.resolver.netrc.Netrc;
 import com.github.bazelbuild.rules_jvm_external.resolver.remote.DownloadResult;
 import com.github.bazelbuild.rules_jvm_external.resolver.remote.Downloader;
 import com.github.bazelbuild.rules_jvm_external.resolver.remote.UriNotFoundException;
 import com.github.bazelbuild.rules_jvm_external.resolver.ui.NullListener;
+import com.sun.net.httpserver.HttpServer;
 import java.io.IOException;
+import java.net.InetSocketAddress;
+import java.net.URI;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.CopyOnWriteArrayList;
 import org.junit.Test;
 
 public class DownloaderTest {
@@ -142,5 +149,43 @@ public class DownloaderTest {
             .download(sourceCoords);
 
     assertNull(downloadResult);
+  }
+
+  @Test
+  public void pomOfArtifactWithoutJarIsRequestedWithForwardSlashes() throws IOException {
+    Coordinates coords = new Coordinates("com.example:pom-only:1.0");
+    Path repo =
+        MavenRepo.create()
+            .writePomFile(coords, "<project><packaging>pom</packaging></project>")
+            .getPath();
+
+    List<String> requested = new CopyOnWriteArrayList<>();
+    PathHandler files = new PathHandler(repo);
+    HttpServer server = HttpServer.create(new InetSocketAddress("localhost", 0), 0);
+    server.createContext(
+        "/",
+        exchange -> {
+          requested.add(exchange.getRequestURI().getPath());
+          files.handle(exchange);
+        });
+    server.start();
+    try {
+      new Downloader(
+              Netrc.fromUserHome(),
+              Files.createTempDirectory("local"),
+              Set.of(URI.create("http://localhost:" + server.getAddress().getPort())),
+              new NullListener(),
+              false,
+              Map.of())
+          .download(coords);
+    } finally {
+      server.stop(0);
+    }
+
+    assertEquals(
+        List.of(
+            "/com/example/pom-only/1.0/pom-only-1.0.jar",
+            "/com/example/pom-only/1.0/pom-only-1.0.pom"),
+        requested);
   }
 }
